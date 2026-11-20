@@ -1,177 +1,233 @@
 # irFFB Native Linux Port Plan
 
-## 1. Overview & Objectives
+## 1. Executive Summary & Design Decision
 
-This project aims to create a **native Linux port of irFFB**, enabling Linux sim racers running iRacing through Proton/Wine to benefit from high-rate (360 Hz / 720 Hz) telemetry-driven Force Feedback.
+This project is a **native Linux port of irFFB**, built specifically for sim racers running iRacing through Proton/Wine.
 
-### Core Objectives
-1. **Direct Telemetry Ingestion via Winecarte:** Read iRacing telemetry directly from the `/dev/shm/irsdk_mirror` shared memory space created by Winecarte.
-2. **Native Linux Force Feedback:** Drive physical FFB wheels directly using the Linux kernel `evdev` force feedback subsystem (`FF_CONSTANT`), eliminating the need for Windows driver workarounds (`vJoy`, `HidGuardian`).
-3. **Pure 360 Hz / 720 Hz Telemetry FFB:** Re-implement irFFB's 360 Hz sub-tick playback, 720 Hz interpolation, understeer effect, bump texture, Seat-of-Pants (SOP) yaw acceleration, and dynamic damping.
-4. **Clean Modern Architecture:** Decouple the core math and DSP from the OS platform, replacing legacy 32-bit MSVC inline assembly and Win32 GUI code with portable modern C++20 and modular I/O.
-5. **Headless Daemon First, Modern GUI Second:** Provide a high-priority headless daemon (`irffbd`) with per-car profile management via TOML/INI, followed by a lightweight GUI (Dear ImGui).
+### Primary Design Decision: Exclusive Focus on Direct Filter Mode
+By design, this port will **exclusively implement Direct Filter Mode** (Direct Filter 360 & Direct Filter 720). 
+
+**Why Direct Filter is the Only Mode:**
+1. **Zero Telemetry Latency:** Pure 360 Hz telemetry mode suffers from 16–30 ms of phase lag because iRacing only exports telemetry sub-ticks at the *end* of each 60 Hz frame. In contrast, Direct Filter intercepts iRacing's native FFB signal *immediately as it is generated*, providing true zero-latency steering responsiveness.
+2. **The "Standout" Feature:** Direct Filter was the signature capability that made irFFB famous: it takes iRacing's raw 60 Hz stair-stepped FFB signal, upsamples it to a silky-smooth **720 Hz** via a specialized low-latency FIR filter, and injects critical missing physics cues (**Seat-of-Pants** oversteer sensing and **Understeer** grip falloff).
+3. **Simplified User Experience:** Sim racers keep Force Feedback **enabled** in iRacing options as normal. There is no need to switch modes or configure conflicting game settings.
 
 ---
 
-## 2. Architecture & Component Decomposition
+## 2. Architecture & Data Flow
 
 ```
- +---------------------------------------------------------+
- |                 iRacing (Proton / Wine)                 |
- |          Writes Win32 Shared Memory & Events            |
- +----------------------------+----------------------------+
-                              |
-                              v
- +---------------------------------------------------------+
- |             Winecarte (wine2linux.exe)                  |
- |       Mirrors Win32 memory -> /dev/shm/irsdk_mirror     |
- +----------------------------+----------------------------+
-                              |
-                              v
- +---------------------------------------------------------+
- |                 irFFB Native Linux                      |
- |                                                         |
- |  [irsdk_linux]                                          |
- |    POSIX mmap(/dev/shm/irsdk_mirror)                    |
- |    Tick change polling & validation                     |
- |    YAML session parser (car name, redline)              |
- |                           |                             |
- |                           v                             |
- |  [irffb_dsp]                                            |
- |    360Hz sub-tick playback & 720Hz interpolation        |
- |    Bumps texture (shock deflection finite differences)  |
- |    Understeer grip falloff calculation                  |
- |    Seat-of-Pants (SOP) yaw & lateral acceleration       |
- |    Dynamic wheel damping & bump stops                   |
- |    Torque scaling & friction compensation               |
- |                           |                             |
- |                           v                             |
- |  [evdev_wheel]                                          |
- |    /dev/input/event* device enumeration                 |
- |    Kernel FF_CONSTANT force upload & streaming          |
- |    Wheel angle (ABS_X) reading for damping              |
- +---------------------------------------------------------+
++---------------------------------------------------------------------------------------+
+|                              Proton / Wine (iRacing)                                  |
+|                                                                                       |
+|   +---------------------------------------+                                           |
+|   |          iRacingSim64DX11.exe         |                                           |
+|   |  - Telemetry: Shared Memory & Events  |                                           |
+|   |  - FFB: Native DirectInput (60 Hz)    |                                           |
+|   +--------+----------------------+-------+                                           |
+|            |                      |                                                   |
+|     (Telemetry)             (60Hz FFB)                                                |
+|            v                      v                                                   |
+|   +-----------------+   +---------------------------------------------------------+   |
+|   |  wine2linux.exe |   |  Virtual Wheel Device (created by Linux /dev/uinput)    |   |
+|   +--------+--------+   +----------------------------+----------------------------+   |
++------------|-----------------------------------------|--------------------------------+
+             |                                         |
+             | (Mirrors Win32 memory)                  | (FFB write commands)
+             v                                         v
+   [/dev/shm/irsdk_mirror]                        [/dev/uinput]
+             |                                         |
++------------v-----------------------------------------v--------------------------------+
+|                        irFFB Core Daemon (irffbd) [C++20]                             |
+|                                                                                       |
+|   +---------------------------+        +------------------------------------------+   |
+|   |  Telemetry Ingestion      |        |  uinput FFB Packet Interceptor           |   |
+|   |  - POSIX mmap()           |        |  - Captures 60Hz constant force packets  |   |
+|   |  - Tick change polling    |        |  - Zero buffer delay                     |   |
+|   |  - YAML session parser    |        +---------------------+--------------------+   |
+|   +-------------+-------------+                              |                        |
+|                 |                                            | (Raw 60Hz torque)      |
+|                 v                                            v                        |
+|   +-------------------------------------------------------------------------------+   |
+|   |                           DSP & FFB Engine                                    |   |
+|   |  1. FIR Upsampling: 60 Hz -> 720 Hz (12-tap low-latency FIR filter)           |   |
+|   |  2. Understeer Attenuation: Torque reduction based on car slip angle table    |   |
+|   |  3. Seat-of-Pants (SOP): Yaw & lateral acceleration slide injection           |   |
+|   |  4. Suspension Bumps: Shock deflection derivative texture (use360 sub-ticks)  |   |
+|   |  5. Dynamic Damping: Wheel angular velocity damping & soft bump stops         |   |
+|   +---------------------------------------+---------------------------------------+   |
+|                                           |                                           |
+|                                           v (720 Hz / 1.38 ms cadence)                |
+|                           +-------------------------------+                           |
+|                           |   evdev Wheel Driver          |                           |
+|                           |   - ioctl(EVIOCSFF / EV_FF)   |                           |
+|                           +---------------+---------------+                           |
+|                                           |                                           |
+|                                           v                                           |
+|                           /dev/input/eventX (Physical Wheel)                          |
++-------------------------------------------^-------------------------------------------+
+                                            |
+                                UNIX Domain Socket (/tmp/irffb.sock)
+                                            |
++-------------------------------------------v-------------------------------------------+
+|                          irFFB GUI (irffb-gui) [Python / PySide6]                     |
+|  - Sliders: Max Force, Min Force, Damping, Bumps, SOP Factor, SOP Offset,             |
+|             Understeer Factor, Understeer Offset                                      |
+|  - Filter Selection: 720 Hz FIR (12-tap) vs 360 Hz FIR (6-tap)                        |
+|  - Live Meters: Real-time FFB output bar, clipping warning indicator, RPM display    |
+|  - Car Profiles: Automatic car detection from telemetry, per-car INI persistence     |
++---------------------------------------------------------------------------------------+
 ```
 
-### Module Breakdown
+---
 
-| Module | Source Files (Target) | Responsibilities |
-| :--- | :--- | :--- |
-| **`telemetry`** | `src/telemetry/irsdk_linux.cpp`, `irsdk_defines.h`, `yaml_parser.cpp` | `mmap()` on `/dev/shm/irsdk_mirror`, buffer tick synchronization, variable index resolution, YAML session string parsing. |
-| **`dsp`** | `src/dsp/ffb_engine.cpp`, `src/dsp/effects.cpp`, `src/dsp/car_profiles.h` | 360 Hz / 720 Hz timers, bump finite difference calculations (SSE/C++), SOP yaw forces, understeer factor, soft bump stops. |
-| **`evdev`** | `src/device/evdev_wheel.cpp`, `src/device/evdev_wheel.h` | Enumerates `/dev/input/event*`, verifies `FF_CONSTANT` and `EV_ABS`, sets constant force magnitudes, reads wheel position. |
-| **`config`** | `src/config/settings.cpp`, `src/config/settings.h` | Manages global settings and per-car profiles stored in `~/.config/irffb/irffb.ini` or TOML. |
-| **`peripherals`** | `src/peripherals/serial_fan.cpp`, `serial_traction.cpp` | Optional wind simulator and motion actuator control over POSIX serial (`/dev/ttyUSB*`). |
-| **`app`** | `src/main.cpp`, `src/ui/*` | CLI daemon with terminal dashboard; optional Dear ImGui desktop interface. |
+## 3. Detailed Component Breakdown
+
+### A. Virtual Wheel & FFB Interception (`uinput_wheel`)
+- **How it replaces Windows vJoy:**
+  - On Windows, `vJoy` was a third-party kernel driver required to receive FFB from iRacing.
+  - On Linux, the kernel natively provides **/dev/uinput**.
+  - `irffbd` creates a virtual force feedback joystick via `/dev/uinput` with capabilities:
+    - `UI_SET_EVBIT` $\to$ `EV_FF`, `EV_ABS`
+    - `UI_SET_FFBIT` $\to$ `FF_CONSTANT`
+- **Device Hiding (replacing HidGuardian):**
+  - iRacing inside Proton must send FFB to the virtual wheel, *not* the physical wheel.
+  - On Linux, this is achieved cleanly without kernel filter drivers:
+    - Restrict the Proton container/prefix device permissions so it only sees the virtual `/dev/input/event*` node, or
+    - Launch Steam/iRacing with `SDL_JOYSTICK_DEVICE` pointing exclusively to the virtual device.
+- **Packet Ingestion:**
+  - When iRacing emits an FFB update, Proton sends an `EV_FF` / `struct uinput_ff_upload` event to `/dev/uinput`.
+  - `irffbd` reads this event immediately on a dedicated epoll/worker thread.
+
+### B. DSP Engine (`irffb_dsp`)
+1. **FIR Upsampling (60 Hz $\to$ 720 Hz):**
+   - Direct port of `firc12` (12-tap) and `firc6` (6-tap) Finite Impulse Response filters from [irFFB.cpp](file:///var/mnt/crucial/irFFB/irFFB/irFFB.cpp#L70-L76).
+   - Upsamples the 60 Hz input to 720 Hz (every 1.38 ms) to eliminate the grainy "stair-step" sensation on direct drive wheels.
+2. **Seat-of-Pants (SOP) Yaw Injection:**
+   - Evaluates vehicle side-slip angle $r = v_Y / v_X$ and yaw acceleration from `/dev/shm/irsdk_mirror`.
+   - Injects counter-torque proportional to rear traction loss so the driver intuitively feels oversteer through the wheel rim.
+3. **Understeer Grip Loss Attenuation:**
+   - Evaluates steering wheel angle vs required slip angle using the vehicle's specific `usteerCoefs` table (45+ cars).
+   - When front tires wash out, irFFB reduces resistance torque, giving the classic "light steering" sensation of front grip loss.
+4. **Suspension Bumps (`use360`):**
+   - Reads shock deflection sub-ticks (`LFshockDefl_ST`, `RFshockDefl_ST`) from telemetry.
+   - Calculates deflection velocity via finite differences (implemented in portable C++ / SSE, replacing 32-bit MSVC `__asm`).
+   - Adds fine road surface textures and kerb impacts to the filtered force curve.
+5. **Dynamic Damping & Bump Stops:**
+   - Reads physical wheel angle from `/dev/input/eventX` to compute wheel angular velocity.
+   - Applies velocity damping and hard resistance torque at steering lock limits (`halfSteerMax`).
+
+### C. Physical Wheel Output (`evdev_wheel`)
+- Uses standard Linux kernel `evdev` force feedback interface ([linux/input.h](file:///usr/include/linux/input.h)).
+- Uploads an initial `FF_CONSTANT` effect via `ioctl(EVIOCSFF)`.
+- Updates force magnitudes at 720 Hz (1,380 µs cadence) via `EV_FF` input events, scaling internal $[-10000, 10000]$ range to Linux kernel $[-32767, 32767]$.
+- Native driver support for Logitech (`new-lg4ff`), Fanatec (`hid-fanatecff`), Thrustmaster (`hid-tmff2`), Moza, Simucube, and standard HID PID devices.
+
+### D. Desktop GUI (`irffb-gui` / PySide6)
+- **Framework:** Python 3 + PySide6 (Qt 6).
+- **Features:**
+  - Modern dark-themed layout with responsive sliders for:
+    - `Max Force` (overall gain in Nm)
+    - `Min Force` (deadzone / friction boost)
+    - `Damping Factor` (high-speed oscillation damping)
+    - `Bumps Factor` (suspension texture multiplier)
+    - `SOP Factor` & `SOP Offset` (oversteer slide sensitivity)
+    - `Understeer Factor` & `Understeer Offset` (front slip sensation)
+  - Mode toggle: **Direct Filter 720** (recommended) vs **Direct Filter 360**.
+  - Checkbox: **Use 360 Hz telemetry for bumps**.
+  - Live FFB output bar with red clipping indicator.
+  - Car profile switcher (automatically switches profiles when iRacing loads a new car).
+- **Communication:** Connects to `/tmp/irffb.sock` via local UNIX socket. Allows closing the GUI while the daemon continues driving the wheel.
 
 ---
 
-## 3. Key Technical Challenges & Solutions
+## 4. Target Directory Structure
 
-### 1. Synchronization Without Windows Events
-- **Issue:** On Windows, irFFB waits on `Local\IRSDKDataValidEvent`. In Winecarte, `wine2linux.exe` consumes this event in Wine and copies the memory to `/dev/shm/irsdk_mirror`.
-- **Solution:** `irsdk_header` contains `varBuf[latest].tickCount`. The Linux telemetry thread polls `tickCount` using `clock_nanosleep()` at 1000 Hz (1 ms interval). Since iRacing ticks at 60 Hz (16.6 ms), 1 ms polling introduces at most 1 ms latency with virtually zero CPU overhead. Double-checking `tickCount` before and after copying guards against torn reads.
-
-### 2. 32-bit Inline Assembly in `irFFB.cpp`
-- **Issue:** `irFFB.cpp` uses 32-bit MSVC `__asm { movups ... }` for suspension bump calculations, which does not compile on 64-bit GCC/Clang.
-- **Solution:** Replace with clean C++20 loops or standard SSE intrinsics (`<xmmintrin.h>`). The computation is simply finite difference between consecutive sub-ticks of `LFshockDefl_ST` and `RFshockDefl_ST` scaled by `bumpsFactor`.
-
-### 3. High-Precision Timing Loop
-- **Issue:** 360 Hz playback requires an update every ~2.77 ms; 720 Hz requires ~1.38 ms.
-- **Solution:** Use POSIX monotonic high-resolution clock (`CLOCK_MONOTONIC`) with hybrid sleep-spin:
-  1. Sleep coarse time (e.g. `clock_nanosleep` for `duration - 400µs`).
-  2. Spin with `__builtin_ia32_pause()` for the final 400 µs to achieve sub-microsecond precision.
-  3. Support `SCHED_FIFO` / `SCHED_RR` realtime scheduling priority if user permissions allow.
-
-### 4. Direct Filter Mode vs. 360 Hz Telemetry Mode
-- **Decision:** Target **360 Hz and 360 Hz Interpolated modes** exclusively for the initial release.
-  - 360 Hz telemetry mode does not require intercepting game FFB, does not need virtual joystick drivers (`vJoy`), and does not need device-hiding drivers (`HidGuardian`).
-  - Users disable FFB in iRacing settings, and irFFB generates 100% of the FFB directly from physics telemetry.
-  - Direct Filter mode can be considered later using `/dev/uinput` if demand exists.
+```
+irFFB/
+├── CMakeLists.txt              # Build configuration for irffbd & tools
+├── LINUX_PORT_PLAN.md          # Project roadmap and technical architecture
+├── src/
+│   ├── daemon/
+│   │   ├── main.cpp            # Daemon entry point, signal handling, priority setup
+│   │   └── ipc_server.cpp      # UNIX domain socket server (/tmp/irffb.sock)
+│   ├── telemetry/
+│   │   ├── irsdk_linux.cpp     # POSIX mmap() reader for /dev/shm/irsdk_mirror
+│   │   ├── irsdk_linux.h
+│   │   ├── irsdk_defines.h     # Native iRacing telemetry structures & constants
+│   │   ├── yaml_parser.cpp     # Fast string parser for session info (car name, redline)
+│   │   └── yaml_parser.h
+│   ├── dsp/
+│   │   ├── ffb_engine.cpp      # Direct Filter 720/360 DSP loop & timer
+│   │   ├── ffb_engine.h
+│   │   ├── fir_filters.h       # firc6 and firc12 coefficients
+│   │   ├── effects.cpp         # Understeer, SOP, bumps calculations
+│   │   ├── effects.h
+│   │   └── car_profiles.h      # Car database (usteerCoefs)
+│   ├── device/
+│   │   ├── uinput_wheel.cpp    # Virtual FFB wheel creation & packet interceptor
+│   │   ├── uinput_wheel.h
+│   │   ├── evdev_wheel.cpp     # Physical wheel discovery & EV_FF output
+│   │   └── evdev_wheel.h
+│   └── config/
+│       ├── settings.cpp        # INI profile serialization & management
+│       └── settings.h
+├── gui/
+│   ├── main.py                 # PySide6 application launcher
+│   ├── ipc_client.py           # Socket client for daemon communication
+│   ├── ui/
+│   │   ├── main_window.py      # Main window layout
+│   │   ├── sliders.py          # Tuning slider components
+│   │   └── meters.py           # Live force & clipping meter components
+│   └── requirements.txt        # PySide6 dependencies
+└── tools/
+    ├── test_telemetry.cpp      # Probe /dev/shm/irsdk_mirror live values
+    ├── test_evdev_ff.cpp       # Verify physical wheel constant force output
+    └── test_uinput_ff.cpp      # Verify Proton FFB forwarding through /dev/uinput
+```
 
 ---
 
-## 4. Phase-by-Phase Implementation Plan
+## 5. Implementation Roadmap
 
-### Phase 1: Environment & Project Scaffolding
-- [ ] Create build system (`CMakeLists.txt`) configured for C++20 with `-O3`, `-march=native`, and `-Wall -Wextra`.
-- [ ] Setup directory layout:
-  ```
-  irFFB/
-  ├── CMakeLists.txt
-  ├── LINUX_PORT_PLAN.md
-  ├── src/
-  │   ├── main.cpp
-  │   ├── telemetry/
-  │   │   ├── irsdk_linux.cpp
-  │   │   ├── irsdk_linux.h
-  │   │   ├── irsdk_defines.h
-  │   │   ├── yaml_parser.cpp
-  │   │   └── yaml_parser.h
-  │   ├── dsp/
-  │   │   ├── ffb_engine.cpp
-  │   │   ├── ffb_engine.h
-  │   │   ├── effects.cpp
-  │   │   ├── effects.h
-  │   │   └── car_profiles.h
-  │   ├── device/
-  │   │   ├── evdev_wheel.cpp
-  │   │   └── evdev_wheel.h
-  │   ├── config/
-  │   │   ├── settings.cpp
-  │   │   └── settings.h
-  │   └── peripherals/
-  │       ├── serial_fan.cpp
-  │       └── serial_fan.h
-  └── tools/
-      ├── test_telemetry.cpp
-      └── test_evdev_ff.cpp
-  ```
+### Phase 1: Diagnostics & Hardware Probes
+- [ ] Configure `CMakeLists.txt` for C++20 (`-O3 -march=native -Wall -Wextra`).
+- [ ] Implement `tools/test_telemetry`:
+  - Open `/dev/shm/irsdk_mirror`.
+  - Validate 60 Hz tick cadence, car name parsing, RPM, and shock deflection sub-ticks while iRacing runs under Winecarte.
+- [ ] Implement `tools/test_evdev_ff`:
+  - Enumerate `/dev/input/event*` devices with `FF_CONSTANT`.
+  - Test constant force commands on the physical wheel to confirm driver responsiveness.
 
-### Phase 2: Telemetry Ingestion (`irsdk_linux`)
-- [ ] Implement `irsdk_linux::startup("/dev/shm/irsdk_mirror")` using `open()` and `mmap()`.
-- [ ] Implement `irsdk_linux::wait_for_data(timeout_ms)` using `tickCount` polling.
-- [ ] Port `yaml_parser.cpp` (already pure C/C++ string parsing).
-- [ ] Build `tools/test_telemetry`:
-  - Verify live connection to `/dev/shm/irsdk_mirror` while iRacing runs in Proton under Winecarte.
-  - Print live data: `CarName`, `RPM`, `Speed`, `SteeringWheelAngle`, `SteeringWheelTorque_ST[0..5]`, `LFshockDefl_ST[0..5]`.
+### Phase 2: Virtual Wheel & Proton FFB Interception
+- [ ] Implement `uinput_wheel.cpp`:
+  - Create virtual joystick via `/dev/uinput` with `FF_CONSTANT` and `EV_ABS` capabilities.
+- [ ] Implement `tools/test_uinput_ff`:
+  - Launch iRacing in Proton with FFB enabled.
+  - Verify that Proton recognizes the virtual wheel and that 60 Hz FFB packets are received cleanly in userspace.
 
-### Phase 3: Linux `evdev` Force Feedback Driver (`evdev_wheel`)
-- [ ] Implement device enumeration: search `/dev/input/event*` for devices with `EV_FF` and `FF_CONSTANT`.
-- [ ] Implement force initialization (`ioctl(fd, EVIOCSFF, &effect)` with `FF_CONSTANT`).
-- [ ] Implement non-blocking wheel angle reading (`ABS_X`).
-- [ ] Build `tools/test_evdev_ff`:
-  - Run constant force test patterns (e.g. sine wave sweep, constant resistance) on user's wheel.
-  - Measure round-trip update rate and latency.
-
-### Phase 4: Core FFB DSP Engine (`irffb_dsp`)
-- [ ] Port the car coefficient table (`usteerCoefs`) from [irFFB.cpp](file:///var/mnt/crucial/irFFB/irFFB/irFFB.cpp#L78-L120).
-- [ ] Implement suspension bumps finite-difference algorithm in portable C++ (with SSE intrinsics).
-- [ ] Implement Seat-of-Pants (SOP) yaw acceleration and understeer reduction algorithms.
+### Phase 3: DSP Engine (FIR Upsampling & Telemetry Effects)
+- [ ] Port `firc12` and `firc6` FIR filters into `src/dsp/ffb_engine.cpp`.
+- [ ] Implement 720 Hz (1,380 µs) monotonic sleep-spin timing loop.
+- [ ] Implement suspension bumps finite-difference algorithm in portable C++/SSE.
+- [ ] Port Seat-of-Pants yaw acceleration and understeer attenuation logic.
 - [ ] Implement dynamic wheel velocity damping and soft bump stops.
-- [ ] Implement 360 Hz playback and 720 Hz linear interpolation loops with monotonic timing.
+- [ ] Wire raw 60 Hz FFB from `uinput_wheel` through DSP $\to$ output to `evdev_wheel`.
 
-### Phase 5: Configuration & Profile Persistence
-- [ ] Implement INI/TOML configuration parser (`~/.config/irffb/irffb.ini`).
-- [ ] Support global defaults (`minForce`, `maxForce`, `dampingFactor`, `bumpsFactor`, `sopFactor`, `sopOffset`, `understeerFactor`).
-- [ ] Support per-car automatic profile loading when iRacing loads a new vehicle.
+### Phase 4: Core Daemon & UNIX Socket IPC
+- [ ] Implement `src/daemon/ipc_server.cpp` using `/tmp/irffb.sock`.
+- [ ] Stream real-time telemetry state (force %, clipping flag, RPM, active car) to connected GUI clients.
+- [ ] Receive live parameter updates from GUI (Max Force, Min Force, Damping, Bumps, SOP, Understeer).
+- [ ] Implement per-car profile storage in `~/.config/irffb/profiles.ini`.
+- [ ] Create systemd user service (`irffbd.service`).
 
-### Phase 6: Headless Daemon & CLI Interface
-- [ ] Combine all modules into `irffbd`.
-- [ ] Implement interactive terminal status dashboard (showing connection status, current car, live force % and clipping indicator).
-- [ ] Add systemd user service file (`irffbd.service`) for seamless autostart.
+### Phase 5: PySide6 Desktop GUI
+- [ ] Initialize Python PySide6 interface.
+- [ ] Build tuning sliders with instant parameter updates over IPC.
+- [ ] Build live force output meter and clipping warning.
+- [ ] Add active car status banner and automatic profile switching.
 
-### Phase 7: GUI Frontend (Optional / Phase 7)
-- [ ] Create lightweight Dear ImGui GUI (via SDL2 / OpenGL3) with live sliders, telemetry clipping graphs, and profile editor.
-- [ ] Alternatively, evaluate a local web-based dashboard.
-
----
-
-## 5. Verification & Testing Milestones
-
-| Milestone | Acceptance Criteria |
-| :--- | :--- |
-| **M1: Telemetry Verification** | `test_telemetry` reads valid 60 Hz ticks and 6-sample sub-tick arrays from `/dev/shm/irsdk_mirror` with 0 dropped frames. |
-| **M2: Wheel FFB Verification** | `test_evdev_ff` successfully commands the physical wheel via `evdev` at sustained 360 Hz and 720 Hz without kernel input buffer drops. |
-| **M3: End-to-End Driving Test** | In an offline test session in iRacing (FFB disabled in-game), `irffbd` generates responsive, smooth steering forces with bump textures and SOP feedback. |
-| **M4: Tuning & Latency Benchmarks** | Measured latency between telemetry tick and wheel command is $< 2\text{ ms}$; CPU usage $< 1\%$ of one core. |
+### Phase 6: End-to-End Validation & In-Game Tuning
+- [ ] Conduct driving tests in iRacing with various car classes (GT3, Formula, Prototype).
+- [ ] Tune FIR smoothing vs latency response.
+- [ ] Benchmark CPU usage (target $< 1\%$ of one core) and ensure zero force dropouts.
