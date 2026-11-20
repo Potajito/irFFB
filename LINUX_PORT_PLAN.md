@@ -14,7 +14,18 @@ By design, this port will **exclusively implement Direct Filter Mode** (Direct F
 
 ---
 
-## 2. Architecture & Data Flow
+## 2. Development Environment & Toolchain
+
+### Debian Distrobox: `lapr-debian13`
+- Development, compilation, and package dependencies will be managed within the Debian distrobox container **`lapr-debian13`**:
+  ```bash
+  distrobox enter lapr-debian13 -- <command>
+  ```
+- **Environment Fallback Policy:** If `lapr-debian13` lacks required libraries, packages (e.g. specific GCC/Clang C++20 toolchains, CMake, Qt6/PySide6, or `/dev/uinput` permissions), or does not cut it, a new dedicated container (e.g. `distrobox create -n irffb-dev -i debian:13`) will be spun up.
+
+---
+
+## 3. Architecture & Data Flow
 
 ```
 +---------------------------------------------------------------------------------------+
@@ -81,7 +92,7 @@ By design, this port will **exclusively implement Direct Filter Mode** (Direct F
 
 ---
 
-## 3. Detailed Component Breakdown
+## 4. Detailed Component Breakdown
 
 ### A. Virtual Wheel & FFB Interception (`uinput_wheel`)
 - **How it replaces Windows vJoy:**
@@ -141,7 +152,7 @@ By design, this port will **exclusively implement Direct Filter Mode** (Direct F
 
 ---
 
-## 4. Target Directory Structure
+## 5. Target Directory Structure
 
 ```
 irFFB/
@@ -188,7 +199,7 @@ irFFB/
 
 ---
 
-## 5. Implementation Roadmap
+## 6. Implementation Roadmap
 
 ### Phase 1: Diagnostics & Hardware Probes
 - [ ] Configure `CMakeLists.txt` for C++20 (`-O3 -march=native -Wall -Wextra`).
