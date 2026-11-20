@@ -214,4 +214,13 @@ ModelManifest.xml
 /irFFB/output.odc
 /irFFB/output.ods
 /latency.diff
-/latency.diff
+dist/
+*.AppImage
+
+# Linux build / Python artifacts
+build/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/

@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VIRTUAL_WHEEL_NAME="irFFB Virtual Wheel"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/irffb/hidden_devices"
+DRY_RUN=0
+VIRTUAL_ONLY=0
+REQUIRE_VIRTUAL=0
+DISABLE_HIDRAW=0
+HIDE_NAMES=()
+
+usage() {
+    cat <<'EOF'
+Usage: irffb-proton [OPTIONS] [--] COMMAND [ARGS...]
+
+Resolve the irFFB Virtual Wheel /dev/input/event* node and launch a Proton/Wine
+command (such as Steam's %command%) with SDL_JOYSTICK_DEVICE configured so
+iRacing does not double-drive the physical wheel.
+
+Options:
+  --print-env         Print the resolved environment and exit (no command run)
+  --dry-run           Alias for --print-env
+  --virtual-only      Expose ONLY the irFFB Virtual Wheel in SDL_JOYSTICK_DEVICE
+  --hide-name NAME    Exclude input devices whose name contains NAME (repeatable)
+  --require-virtual   Exit non-zero if irFFB Virtual Wheel is not found
+  --disable-hidraw    Also export PROTON_ENABLE_HIDRAW=0
+  -h, --help          Show this help
+
+Configuration:
+  If ~/.config/irffb/hidden_devices exists (managed by the irFFB GUI), each
+  non-empty, non-comment line is treated as a device name pattern to hide.
+  A line containing "@virtual-only" enables --virtual-only mode.
+
+Steam Launch Options Example:
+  ~/.local/bin/irffb-proton %command%
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --print-env|--dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --virtual-only)
+            VIRTUAL_ONLY=1
+            shift
+            ;;
+        --hide-name)
+            if [[ $# -lt 2 ]]; then
+                echo "irffb-proton: --hide-name requires an argument" >&2
+                exit 2
+            fi
+            HIDE_NAMES+=("$2")
+            shift 2
+            ;;
+        --require-virtual)
+            REQUIRE_VIRTUAL=1
+            shift
+            ;;
+        --disable-hidraw)
+            DISABLE_HIDRAW=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ -f "$CONFIG_FILE" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        if [[ "$line" == "@virtual-only" ]]; then
+            VIRTUAL_ONLY=1
+        else
+            HIDE_NAMES+=("$line")
+        fi
+    done < "$CONFIG_FILE"
+fi
+
+is_joystick_event() {
+    local event_path="$1"
+    if command -v udevadm >/dev/null 2>&1; then
+        if udevadm info --query=property --name="$event_path" 2>/dev/null | grep -q '^ID_INPUT_JOYSTICK=1$'; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+VIRTUAL_NODE=""
+ALLOWED_NODES=()
+
+for sys_ev in /sys/class/input/event*; do
+    [[ -e "$sys_ev" ]] || continue
+    ev_name="$(basename "$sys_ev")"
+    dev_node="/dev/input/${ev_name}"
+    [[ -e "$dev_node" ]] || continue
+
+    dev_label=""
+    if [[ -r "${sys_ev}/device/name" ]]; then
+        dev_label="$(<"${sys_ev}/device/name")"
+    fi
+
+    if [[ "$dev_label" == "$VIRTUAL_WHEEL_NAME" ]]; then
+        VIRTUAL_NODE="$dev_node"
+        ALLOWED_NODES+=("$dev_node")
+        continue
+    fi
+
+    if [[ "$VIRTUAL_ONLY" -eq 1 ]]; then
+        continue
+    fi
+
+    if ! is_joystick_event "$dev_node"; then
+        continue
+    fi
+
+    hidden=0
+    dev_label_lower="${dev_label,,}"
+    for pat in "${HIDE_NAMES[@]}"; do
+        pat_lower="${pat,,}"
+        if [[ -n "$pat_lower" && "$dev_label_lower" == *"$pat_lower"* ]]; then
+            hidden=1
+            break
+        fi
+    done
+
+    if [[ "$hidden" -eq 0 ]]; then
+        ALLOWED_NODES+=("$dev_node")
+    fi
+done
+
+if [[ -z "$VIRTUAL_NODE" ]]; then
+    echo "irffb-proton: warning: '${VIRTUAL_WHEEL_NAME}' not found in /sys/class/input/ (is irffbd running?)" >&2
+    if [[ "$REQUIRE_VIRTUAL" -eq 1 ]]; then
+        exit 1
+    fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "SDL_JOYSTICK_DEVICE="
+        exit 0
+    fi
+    if [[ $# -eq 0 ]]; then
+        echo "irffb-proton: no command specified." >&2
+        exit 1
+    fi
+    exec "$@"
+fi
+
+SDL_LIST=""
+if [[ "$VIRTUAL_ONLY" -eq 1 || ${#HIDE_NAMES[@]} -eq 0 ]]; then
+    # Default to virtual wheel only if no specific physical device patterns were provided
+    # so we never accidentally expose the physical wheel to iRacing.
+    if [[ "$VIRTUAL_ONLY" -eq 1 ]]; then
+        SDL_LIST="$VIRTUAL_NODE"
+    else
+        # No hide-name configured; pass virtual wheel only to stay safe against double-FFB
+        SDL_LIST="$VIRTUAL_NODE"
+    fi
+else
+    SDL_LIST="$(IFS=:; echo "${ALLOWED_NODES[*]}")"
+fi
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "VIRTUAL_WHEEL=${VIRTUAL_NODE}"
+    echo "SDL_JOYSTICK_DEVICE=${SDL_LIST}"
+    if [[ "$DISABLE_HIDRAW" -eq 1 ]]; then
+        echo "PROTON_ENABLE_HIDRAW=0"
+    fi
+    exit 0
+fi
+
+if [[ $# -eq 0 ]]; then
+    echo "irffb-proton: no command specified (use --print-env to inspect resolved devices)." >&2
+    exit 1
+fi
+
+export SDL_JOYSTICK_DEVICE="$SDL_LIST"
+if [[ "$DISABLE_HIDRAW" -eq 1 ]]; then
+    export PROTON_ENABLE_HIDRAW=0
+fi
+
+exec "$@"

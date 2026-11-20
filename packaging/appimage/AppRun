@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PATH="${HERE}/usr/bin:${PATH}"
+
+invoked_name="$(basename "${ARGV0:-$0}")"
+if [[ "${invoked_name}" == "irffbd" ]]; then
+    exec "${HERE}/usr/bin/irffbd" "$@"
+fi
+
+if [[ "${1:-}" == "--daemon" ]]; then
+    shift
+    exec "${HERE}/usr/bin/irffbd" "$@"
+fi
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    cat <<'EOF'
+irFFB AppImage
+
+Usage:
+  irFFB-x86_64.AppImage [GUI_OPTIONS...]          Launch the PySide6 desktop GUI (default)
+  irFFB-x86_64.AppImage --daemon [DAEMON_ARGS...] Launch the 720 Hz C++20 daemon (irffbd)
+
+GUI options:
+  -s, --socket PATH   UNIX domain socket path for irffbd
+
+Daemon options:
+  Run with --daemon --help to see all irffbd options.
+EOF
+    exit 0
+fi
+
+if [[ "${1:-}" == "--gui" ]]; then
+    shift
+fi
+
+exec "${HERE}/usr/lib/irffb-gui/irffb-gui" "$@"

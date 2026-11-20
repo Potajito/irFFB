@@ -202,41 +202,40 @@ irFFB/
 ## 6. Implementation Roadmap
 
 ### Phase 1: Diagnostics & Hardware Probes
-- [ ] Configure `CMakeLists.txt` for C++20 (`-O3 -march=native -Wall -Wextra`).
-- [ ] Implement `tools/test_telemetry`:
+- [x] Configure `CMakeLists.txt` for C++20 (`-O3 -march=native -Wall -Wextra`).
+- [x] Implement `tools/test_telemetry`:
   - Open `/dev/shm/irsdk_mirror`.
   - Validate 60 Hz tick cadence, car name parsing, RPM, and shock deflection sub-ticks while iRacing runs under Winecarte.
-- [ ] Implement `tools/test_evdev_ff`:
+- [x] Implement `tools/test_evdev_ff`:
   - Enumerate `/dev/input/event*` devices with `FF_CONSTANT`.
   - Test constant force commands on the physical wheel to confirm driver responsiveness.
 
 ### Phase 2: Virtual Wheel & Proton FFB Interception
-- [ ] Implement `uinput_wheel.cpp`:
-  - Create virtual joystick via `/dev/uinput` with `FF_CONSTANT` and `EV_ABS` capabilities.
-- [ ] Implement `tools/test_uinput_ff`:
-  - Launch iRacing in Proton with FFB enabled.
-  - Verify that Proton recognizes the virtual wheel and that 60 Hz FFB packets are received cleanly in userspace.
+- [x] Implement `src/device/uinput_wheel.cpp`:
+  - Create virtual joystick via `/dev/uinput` with `FF_CONSTANT`, `FF_GAIN`, `EV_ABS` (`ABS_X`), and joystick/wheel button capabilities (so `udev` sets `ID_INPUT_JOYSTICK=1` and grants `:uaccess:` ACLs).
+- [x] Implement `tools/test_uinput_ff`:
+  - Verified 60 Hz `FF_CONSTANT` loopback (`--self-test`) and Proton/Wine hotplug recognition (`FF_GAIN` received from running iRacing Proton session).
 
 ### Phase 3: DSP Engine (FIR Upsampling & Telemetry Effects)
-- [ ] Port `firc12` and `firc6` FIR filters into `src/dsp/ffb_engine.cpp`.
-- [ ] Implement 720 Hz (1,380 µs) monotonic sleep-spin timing loop.
-- [ ] Implement suspension bumps finite-difference algorithm in portable C++/SSE.
-- [ ] Port Seat-of-Pants yaw acceleration and understeer attenuation logic.
-- [ ] Implement dynamic wheel velocity damping and soft bump stops.
-- [ ] Wire raw 60 Hz FFB from `uinput_wheel` through DSP $\to$ output to `evdev_wheel`.
+- [x] Port `firc12` and `firc6` FIR filters into `src/dsp/ffb_engine.cpp`.
+- [x] Implement 720 Hz (1,380 µs) monotonic sleep-spin timing loop.
+- [x] Implement suspension bumps finite-difference algorithm in portable C++/SSE.
+- [x] Port Seat-of-Pants yaw acceleration and understeer attenuation logic.
+- [x] Implement dynamic wheel velocity damping and soft bump stops.
+- [x] Wire raw 60 Hz FFB from `uinput_wheel` through DSP $\to$ output to `evdev_wheel`.
 
 ### Phase 4: Core Daemon & UNIX Socket IPC
-- [ ] Implement `src/daemon/ipc_server.cpp` using `/tmp/irffb.sock`.
-- [ ] Stream real-time telemetry state (force %, clipping flag, RPM, active car) to connected GUI clients.
-- [ ] Receive live parameter updates from GUI (Max Force, Min Force, Damping, Bumps, SOP, Understeer).
-- [ ] Implement per-car profile storage in `~/.config/irffb/profiles.ini`.
-- [ ] Create systemd user service (`irffbd.service`).
+- [x] Implement `src/daemon/ipc_server.cpp` using `/tmp/irffb.sock`.
+- [x] Stream real-time telemetry state (force %, clipping flag, RPM, active car) to connected GUI clients.
+- [x] Receive live parameter updates from GUI (Max Force, Min Force, Damping, Bumps, SOP, Understeer).
+- [x] Implement per-car profile storage in `~/.config/irffb/profiles.ini`.
+- [x] Create systemd user service (`irffbd.service`).
 
 ### Phase 5: PySide6 Desktop GUI
-- [ ] Initialize Python PySide6 interface.
-- [ ] Build tuning sliders with instant parameter updates over IPC.
-- [ ] Build live force output meter and clipping warning.
-- [ ] Add active car status banner and automatic profile switching.
+- [x] Initialize Python PySide6 interface.
+- [x] Build tuning sliders with instant parameter updates over IPC.
+- [x] Build live force output meter and clipping warning.
+- [x] Add active car status banner and automatic profile switching.
 
 ### Phase 6: End-to-End Validation & In-Game Tuning
 - [ ] Conduct driving tests in iRacing with various car classes (GT3, Formula, Prototype).

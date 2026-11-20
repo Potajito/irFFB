@@ -1,0 +1,183 @@
+#include "config/settings.h"
+#include "daemon/ipc_server.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <poll.h>
+#include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+using namespace irffb;
+
+namespace {
+
+int connectUnixClient(const std::string& path)
+{
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(fd >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+    const int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+    assert(rc == 0);
+    return fd;
+}
+
+std::string readAvailableLines(int fd, int timeout_ms = 200)
+{
+    pollfd pfd{ fd, POLLIN, 0 };
+    std::string out;
+    while (::poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN)) {
+        char buf[2048];
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (n <= 0) {
+            break;
+        }
+        out.append(buf, static_cast<size_t>(n));
+        timeout_ms = 20;
+    }
+    return out;
+}
+
+void testSettingsPersistence()
+{
+    const std::string tmp_ini = "/tmp/irffb_test_profiles.ini";
+    std::filesystem::remove(tmp_ini);
+
+    SettingsManager mgr;
+    DspSettings def;
+    def.max_force = 55;
+    def.min_force = 4;
+    def.bumps = 35.5f;
+    def.damping = 12.0f;
+    def.sop = 28.0f;
+    def.sop_offset = 6.0f;
+    def.understeer = 42.0f;
+    def.understeer_offset = 10.0f;
+    def.use_360 = true;
+    def.reduce_when_parked = false;
+    mgr.setDefaultProfile(def);
+
+    DspSettings mx5 = def;
+    mx5.max_force = 32;
+    mx5.mode = FfbMode::DirectFilter360;
+    mx5.understeer = 60.0f;
+    mgr.setProfile("mx5 mx52016", mx5);
+    mgr.setDevicePath("/dev/input/event99");
+
+    // Verify clamping
+    DspSettings extreme;
+    extreme.max_force = 999;
+    extreme.min_force = -5;
+    extreme.bumps = 150.0f;
+    mgr.setProfile("extreme_car", extreme);
+    assert(mgr.getProfile("extreme_car").max_force == kMaxMaxForce);
+    assert(mgr.getProfile("extreme_car").min_force == 0);
+    assert(std::fabs(mgr.getProfile("extreme_car").bumps - 100.0f) < 1e-4f);
+
+    assert(mgr.save(tmp_ini));
+
+    SettingsManager loaded;
+    assert(loaded.load(tmp_ini));
+    assert(loaded.devicePath() == "/dev/input/event99");
+    assert(loaded.defaultProfile().max_force == 55);
+    assert(loaded.defaultProfile().reduce_when_parked == false);
+    assert(loaded.hasProfile("mx5 mx52016"));
+    assert(loaded.getProfile("mx5 mx52016").max_force == 32);
+    assert(loaded.getProfile("mx5 mx52016").mode == FfbMode::DirectFilter360);
+    assert(std::fabs(loaded.getProfile("mx5 mx52016").understeer - 60.0f) < 1e-4f);
+    assert(loaded.getProfile("unknown_car").max_force == 55);
+
+    std::filesystem::remove(tmp_ini);
+    std::printf("  [PASS] SettingsManager INI persistence & clamping\n");
+}
+
+void testIpcRoundTrip()
+{
+    const std::string sock_path = "/tmp/irffb_test.sock";
+    std::filesystem::remove(sock_path);
+
+    IpcServer server;
+    assert(server.start(sock_path));
+
+    DspSettings active_settings;
+    active_settings.max_force = 45;
+    bool reset_clip_called = false;
+
+    IpcCallbacks cb;
+    cb.get_current_settings = [&]() { return active_settings; };
+    cb.on_client_connected = [&](int fd) {
+        server.sendSettings(fd, "porsche992cup", active_settings);
+    };
+    cb.on_get_state = [&](int fd) {
+        IpcTelemetryState t;
+        t.connected = true;
+        t.on_track = true;
+        t.car = "porsche992cup";
+        t.rpm = 7200.0f;
+        t.redline = 8500.0f;
+        t.force_pct = 50.0f;
+        server.sendTelemetry(fd, t);
+    };
+    cb.on_set_settings = [&](const DspSettings& updated) {
+        active_settings = updated;
+        server.broadcastSettings("porsche992cup", active_settings);
+    };
+    cb.on_reset_clip = [&]() {
+        reset_clip_called = true;
+    };
+
+    const int client = connectUnixClient(sock_path);
+    server.poll(50, cb);
+
+    // Client should receive initial settings snapshot on connect
+    std::string rx = readAvailableLines(client);
+    assert(rx.find("\"type\":\"settings\"") != std::string::npos);
+    assert(rx.find("\"car\":\"porsche992cup\"") != std::string::npos);
+
+    // Send ping + set_settings + get_state + reset_clip
+    const char* cmds =
+        "{\"type\":\"ping\"}\n"
+        "{\"type\":\"set_settings\",\"max_force\":65,\"sop\":42.5,\"use_360\":false}\n"
+        "{\"type\":\"get_state\"}\n"
+        "{\"type\":\"reset_clip\"}\n";
+    const ssize_t wn = ::send(client, cmds, std::strlen(cmds), 0);
+    assert(wn == static_cast<ssize_t>(std::strlen(cmds)));
+
+    for (int i = 0; i < 5; ++i) {
+        server.poll(20, cb);
+    }
+
+    rx = readAvailableLines(client);
+    assert(rx.find("\"type\":\"pong\"") != std::string::npos);
+    assert(rx.find("\"max_force\":65") != std::string::npos);
+    assert(rx.find("\"sop\":42.50") != std::string::npos);
+    assert(rx.find("\"use_360\":false") != std::string::npos);
+    assert(rx.find("\"type\":\"telemetry\"") != std::string::npos);
+    assert(rx.find("\"rpm\":7200.0") != std::string::npos);
+    assert(active_settings.max_force == 65);
+    assert(std::fabs(active_settings.sop - 42.5f) < 1e-4f);
+    assert(active_settings.use_360 == false);
+    assert(reset_clip_called);
+
+    ::close(client);
+    server.stop();
+    assert(!std::filesystem::exists(sock_path));
+    std::printf("  [PASS] IpcServer UNIX socket round-trip\n");
+}
+
+} // namespace
+
+int main()
+{
+    std::printf("Running irFFB Phase 4 Daemon & IPC unit tests...\n");
+    testSettingsPersistence();
+    testIpcRoundTrip();
+    std::printf("ALL PHASE 4 TESTS PASSED!\n");
+    return 0;
+}

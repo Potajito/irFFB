@@ -1,0 +1,47 @@
+#pragma once
+
+#include "telemetry/irsdk_defines.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class IrsdkMirror
+{
+public:
+    IrsdkMirror() = default;
+    ~IrsdkMirror();
+
+    IrsdkMirror(const IrsdkMirror&) = delete;
+    IrsdkMirror& operator=(const IrsdkMirror&) = delete;
+
+    bool open(const char* path = IRSDK_MIRROR_PATH);
+    void close();
+
+    bool isOpen() const { return mapped_ != nullptr; }
+    bool isConnected() const;
+
+    // Polls for a newer telemetry tick and copies the row into out_buf.
+    // Returns true if a new tick was copied.
+    bool pollNewData(std::vector<char>& out_buf, int32_t* out_tick = nullptr);
+
+    const irsdk_header* getHeader() const;
+    const char* getSessionInfoStr() const;
+    const irsdk_varHeader* getVarHeaderEntry(int index) const;
+
+    int varNameToIndex(const char* name) const;
+    int varNameToOffset(const char* name) const;
+
+    bool parseCarPath(std::string& out_car) const;
+    bool parseCarRedline(float& out_redline) const;
+
+    int32_t lastTickCount() const { return last_tick_count_; }
+
+private:
+    int fd_ = -1;
+    const char* mapped_ = nullptr;
+    size_t mapped_size_ = 0;
+    int32_t last_tick_count_ = -1;
+    std::string path_;
+};

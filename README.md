@@ -1,9 +1,114 @@
-# irFFB
+# irFFB (Native Linux Port)
 
-irFFB can feed the 360 Hz steering column torque data recently made available in iRacing telemetry to your wheel, upsample and apply low-latency digital filters to the standard (60 Hz) iRacing FFB output and modify the feedback via a number of effects based on live telemetry.
+Native Linux port of **irFFB** for iRacing running under **Proton / Wine**.
 
-It can also drive a 'Jetseat' and fans if you have them.
+- **Direct Filter Mode (720 Hz / 360 Hz):** Intercepts iRacing's 60 Hz DirectInput FFB via a virtual `/dev/uinput` steering wheel (`irFFB Virtual Wheel`), upsamples it with a 12-tap (720 Hz) or 6-tap (360 Hz) FIR filter, injects Seat-of-Pants (SOP), understeer, damping, and suspension bump (`use360`) cues from [Winecarte](https://github.com/) (`/dev/shm/irsdk_mirror`), and outputs directly to your physical wheel over Linux kernel `evdev`.
+- **Decoupled Architecture:**
+  - `irffbd`: Real-time C++20 daemon running the 720 Hz loop (`CLOCK_MONOTONIC`, lock-free IPC/telemetry).
+  - `irffb-gui`: PySide6 (Qt 6) desktop UI communicating over `/tmp/irffb.sock`, with a built-in **System Setup...** dialog for reversible udev, systemd, and Proton configuration.
 
-There's more detail in the wiki..
+---
 
-**Please Note** I no longer use this myself and as you can see I haven't updated it since 2022. I've archived the repo. You may be interested in checking out [Marvin's Awesome iRacing App](https://github.com/mherbold/MarvinsAIRARefactored) which is what I've been using recently. Else, iRacing FFB has improved a lot since irFFB was a thing.....
+## Quick Start (AppImage)
+
+Download or build `dist/irFFB-x86_64.AppImage`:
+
+```bash
+chmod +x dist/irFFB-x86_64.AppImage
+
+# Launch the PySide6 desktop GUI (default)
+./dist/irFFB-x86_64.AppImage
+
+# Or run the 720 Hz daemon directly
+./dist/irFFB-x86_64.AppImage --daemon
+```
+
+Inside the GUI, click **System Setup...** in the top bar to configure everything with one click (every action has a matching **Remove / Uninstall** button to revert):
+1. **udev `/dev/uinput` Rule** — grants non-root `/dev/uinput` access via `pkexec`.
+2. **Background Daemon (`systemd --user`)** — installs and starts `~/.config/systemd/user/irffbd.service`.
+3. **Proton / Wine Device Hiding (`irffb-proton`)** — installs `~/.local/bin/irffb-proton`, lets you check which physical wheel(s) to hide (while keeping pedals/shifters), and gives you the Steam Launch Option to copy.
+
+---
+
+## Building from Source
+
+Dependencies (Debian 13 / `lapr-debian13` distrobox):
+- CMake `>= 3.20`, C++20 compiler (`g++` / `clang++`), `libevdev` / Linux kernel headers (`linux/input.h`, `linux/uinput.h`)
+- Python 3 + `PySide6` (`pip install -r gui/requirements.txt`)
+
+```bash
+# Configure & build C++20 daemon + unit tests
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+
+# Run all C++ and GUI tests
+ctest --test-dir build --output-on-failure
+
+# Build portable AppImage (dist/irFFB-x86_64.AppImage)
+./scripts/build-appimage.sh
+```
+
+Run from source:
+```bash
+./build/irffbd &
+python3 gui/main.py
+```
+
+---
+
+## Manual / CLI System Integration (Reversible)
+
+If you prefer manual setup over the GUI **System Setup...** dialog:
+
+### 1. udev Rule for `/dev/uinput` (Non-Root Access)
+Install `udev/99-irffb-uinput.rules` so `irffbd` can open `/dev/uinput` without `sudo`:
+```bash
+sudo cp udev/99-irffb-uinput.rules /etc/udev/rules.d/99-irffb-uinput.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --name-match=uinput
+```
+To revert:
+```bash
+sudo rm -f /etc/udev/rules.d/99-irffb-uinput.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --name-match=uinput
+```
+
+### 2. systemd User Service (`irffbd.service`)
+```bash
+mkdir -p ~/.config/systemd/user
+cp systemd/irffbd.service ~/.config/systemd/user/irffbd.service
+# If using the AppImage instead of /usr/local/bin/irffbd, update ExecStart= accordingly.
+systemctl --user daemon-reload
+systemctl --user enable --now irffbd.service
+```
+To revert:
+```bash
+systemctl --user disable --now irffbd.service
+rm -f ~/.config/systemd/user/irffbd.service
+systemctl --user daemon-reload
+```
+
+### 3. Steam / Proton Launch Options & Device Hiding
+iRacing must send 60 Hz FFB only to `irFFB Virtual Wheel`, **not** directly to your physical wheel (otherwise both iRacing and `irffbd` will drive the wheel).
+
+Install the dynamic launch wrapper:
+```bash
+install -Dm755 scripts/irffb-proton ~/.local/bin/irffb-proton
+```
+
+In **Steam → iRacing → Properties → General → Launch Options**:
+```text
+~/.local/bin/irffb-proton %command%
+```
+Or hide a specific wheel while keeping pedals and shifters visible:
+```text
+~/.local/bin/irffb-proton --hide-name "Fanatec" %command%
+```
+
+To inspect what `irffb-proton` resolves without launching a game:
+```bash
+~/.local/bin/irffb-proton --print-env
+```
+
+To revert: remove `irffb-proton %command%` from Steam Launch Options and delete `~/.local/bin/irffb-proton` and `~/.config/irffb/hidden_devices`.

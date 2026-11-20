@@ -1,0 +1,118 @@
+name: Build & Release AppImage
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release AppImage
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            file \
+            libevdev-dev \
+            linux-libc-dev \
+            libgl1 \
+            libegl1 \
+            libxkbcommon-x11-0 \
+            libxkbcommon0 \
+            libfuse2 \
+            curl
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Run C++ Unit Tests
+        run: |
+          cmake -S . -B build/test -DCMAKE_BUILD_TYPE=Release -DIRFFB_PORTABLE=ON
+          cmake --build build/test -j"$(nproc)"
+          ctest --test-dir build/test -R "(dsp_unit|daemon_ipc_unit|telemetry_unit)" --output-on-failure
+
+      - name: Build AppImage
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          chmod +x scripts/build-appimage.sh
+          ./scripts/build-appimage.sh --no-container
+
+      - name: Verify AppImage binary
+        run: |
+          ls -lh dist/irFFB-x86_64.AppImage
+          test -s dist/irFFB-x86_64.AppImage
+          chmod +x dist/irFFB-x86_64.AppImage
+          ./dist/irFFB-x86_64.AppImage --appimage-extract-and-run --help
+          ./dist/irFFB-x86_64.AppImage --appimage-extract-and-run --daemon --help
+
+      - name: Generate Checksums
+        run: |
+          cd dist
+          sha256sum irFFB-x86_64.AppImage > irFFB-x86_64.AppImage.sha256
+          echo "Generated SHA256:"
+          cat irFFB-x86_64.AppImage.sha256
+
+      - name: Determine Release Tag and Title
+        id: meta
+        run: |
+          VERSION="2.0.0"
+          if [ -f VERSION ]; then
+            VERSION=$(head -n 1 VERSION | tr -d '[:space:]')
+          fi
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_NAME="${{ github.ref_name }}"
+            RELEASE_TITLE="irFFB Linux ${TAG_NAME}"
+          else
+            TAG_NAME="v${VERSION}-build.${{ github.run_number }}"
+            RELEASE_TITLE="irFFB Linux v${VERSION} (Build ${{ github.run_number }})"
+          fi
+
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          RELEASE_TITLE: ${{ steps.meta.outputs.release_title }}
+        run: |
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            echo "Release ${TAG_NAME} already exists. Uploading assets..."
+            gh release upload "${TAG_NAME}" \
+              dist/irFFB-x86_64.AppImage \
+              dist/irFFB-x86_64.AppImage.sha256 \
+              --clobber
+          else
+            echo "Creating release ${TAG_NAME}..."
+            gh release create "${TAG_NAME}" \
+              dist/irFFB-x86_64.AppImage \
+              dist/irFFB-x86_64.AppImage.sha256 \
+              --title "${RELEASE_TITLE}" \
+              --target "${{ github.sha }}" \
+              --generate-notes
+          fi

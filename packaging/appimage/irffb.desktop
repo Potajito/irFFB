@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=irFFB
+GenericName=iRacing Force Feedback Utility
+Comment=720 Hz Direct Filter Force Feedback Daemon and GUI for iRacing on Linux
+Exec=irffb-gui
+Icon=irffb
+Categories=Game;Simulation;
+Terminal=false
+StartupWMClass=irFFB

@@ -1,0 +1,266 @@
+#include "config/settings.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+
+namespace irffb {
+
+namespace {
+
+std::string trim(std::string_view sv)
+{
+    size_t start = 0;
+    while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start]))) {
+        ++start;
+    }
+    size_t end = sv.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) {
+        --end;
+    }
+    return std::string(sv.substr(start, end - start));
+}
+
+bool parseBool(std::string_view val, bool fallback)
+{
+    std::string lower;
+    lower.reserve(val.size());
+    for (char c : val) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (lower == "1" || lower == "true" || lower == "yes" || lower == "on") {
+        return true;
+    }
+    if (lower == "0" || lower == "false" || lower == "no" || lower == "off") {
+        return false;
+    }
+    return fallback;
+}
+
+void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
+{
+    try {
+        if (key == "mode") {
+            const int m = std::stoi(std::string(val));
+            s.mode = (m == 360) ? FfbMode::DirectFilter360 : FfbMode::DirectFilter720;
+        } else if (key == "max_force") {
+            s.max_force = std::stoi(std::string(val));
+        } else if (key == "min_force") {
+            s.min_force = std::stoi(std::string(val));
+        } else if (key == "bumps") {
+            s.bumps = std::stof(std::string(val));
+        } else if (key == "damping") {
+            s.damping = std::stof(std::string(val));
+        } else if (key == "sop") {
+            s.sop = std::stof(std::string(val));
+        } else if (key == "sop_offset") {
+            s.sop_offset = std::stof(std::string(val));
+        } else if (key == "understeer") {
+            s.understeer = std::stof(std::string(val));
+        } else if (key == "understeer_offset") {
+            s.understeer_offset = std::stof(std::string(val));
+        } else if (key == "use_360") {
+            s.use_360 = parseBool(val, s.use_360);
+        } else if (key == "reduce_when_parked") {
+            s.reduce_when_parked = parseBool(val, s.reduce_when_parked);
+        }
+    } catch (...) {
+        // Ignore malformed values and keep existing field.
+    }
+}
+
+void writeProfileSection(std::ostream& out, std::string_view section, const DspSettings& s)
+{
+    out << '[' << section << "]\n";
+    out << "mode=" << (s.mode == FfbMode::DirectFilter360 ? 360 : 720) << '\n';
+    out << "max_force=" << s.max_force << '\n';
+    out << "min_force=" << s.min_force << '\n';
+    out << std::fixed << std::setprecision(2);
+    out << "bumps=" << s.bumps << '\n';
+    out << "damping=" << s.damping << '\n';
+    out << "sop=" << s.sop << '\n';
+    out << "sop_offset=" << s.sop_offset << '\n';
+    out << "understeer=" << s.understeer << '\n';
+    out << "understeer_offset=" << s.understeer_offset << '\n';
+    out << "use_360=" << (s.use_360 ? "true" : "false") << '\n';
+    out << "reduce_when_parked=" << (s.reduce_when_parked ? "true" : "false") << "\n\n";
+}
+
+} // namespace
+
+std::string SettingsManager::defaultProfilesPath()
+{
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0] != '\0') {
+        return std::string(xdg) + "/irffb/profiles.ini";
+    }
+    const char* home = std::getenv("HOME");
+    if (home && home[0] != '\0') {
+        return std::string(home) + "/.config/irffb/profiles.ini";
+    }
+    return "/tmp/irffb_profiles.ini";
+}
+
+DspSettings SettingsManager::clampSettings(DspSettings s) noexcept
+{
+    s.max_force = std::clamp(s.max_force, kMinMaxForce, kMaxMaxForce);
+    s.min_force = std::clamp(s.min_force, 0, 20);
+    s.bumps = std::clamp(s.bumps, 0.0f, 100.0f);
+    s.damping = std::clamp(s.damping, 0.0f, 100.0f);
+    s.sop = std::clamp(s.sop, 0.0f, 100.0f);
+    s.sop_offset = std::clamp(s.sop_offset, 0.0f, 100.0f);
+    s.understeer = std::clamp(s.understeer, 0.0f, 100.0f);
+    s.understeer_offset = std::clamp(s.understeer_offset, 0.0f, 100.0f);
+    return s;
+}
+
+SettingsManager::SettingsManager()
+{
+    default_profile_ = clampSettings(DspSettings{});
+}
+
+bool SettingsManager::load(const std::string& path)
+{
+    std::ifstream in(path);
+    if (!in.is_open()) {
+        return false;
+    }
+
+    car_profiles_.clear();
+    default_profile_ = clampSettings(DspSettings{});
+    device_path_.clear();
+    use_car_profiles_ = true;
+
+    std::string current_section;
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::string t = trim(line);
+        if (t.empty() || t[0] == '#' || t[0] == ';') {
+            continue;
+        }
+        if (t.front() == '[' && t.back() == ']') {
+            current_section = trim(std::string_view(t).substr(1, t.size() - 2));
+            if (current_section != "global" && current_section != "default" && !current_section.empty()) {
+                if (car_profiles_.find(current_section) == car_profiles_.end()) {
+                    car_profiles_[current_section] = default_profile_;
+                }
+            }
+            continue;
+        }
+
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos || current_section.empty()) {
+            continue;
+        }
+        const std::string key = trim(std::string_view(t).substr(0, eq));
+        const std::string val = trim(std::string_view(t).substr(eq + 1));
+
+        if (current_section == "global") {
+            if (key == "device_path") {
+                device_path_ = val;
+            } else if (key == "use_car_profiles") {
+                use_car_profiles_ = parseBool(val, use_car_profiles_);
+            }
+        } else if (current_section == "default") {
+            applySettingKey(default_profile_, key, val);
+            default_profile_ = clampSettings(default_profile_);
+        } else {
+            auto& prof = car_profiles_[current_section];
+            applySettingKey(prof, key, val);
+            prof = clampSettings(prof);
+        }
+    }
+
+    return true;
+}
+
+bool SettingsManager::save(const std::string& path) const
+{
+    std::error_code ec;
+    const std::filesystem::path target(path);
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec) {
+            return false;
+        }
+    }
+
+    const std::filesystem::path tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out.is_open()) {
+            return false;
+        }
+
+        out << "# irFFB Linux Profiles\n\n";
+        out << "[global]\n";
+        out << "device_path=" << device_path_ << '\n';
+        out << "use_car_profiles=" << (use_car_profiles_ ? "true" : "false") << "\n\n";
+
+        writeProfileSection(out, "default", default_profile_);
+
+        std::vector<std::string> cars = listProfiles();
+        std::sort(cars.begin(), cars.end());
+        for (const auto& car : cars) {
+            auto it = car_profiles_.find(car);
+            if (it != car_profiles_.end()) {
+                writeProfileSection(out, car, it->second);
+            }
+        }
+
+        out.flush();
+        if (!out.good()) {
+            return false;
+        }
+    }
+
+    std::filesystem::rename(tmp, target, ec);
+    return !ec;
+}
+
+void SettingsManager::setDefaultProfile(const DspSettings& settings)
+{
+    default_profile_ = clampSettings(settings);
+}
+
+DspSettings SettingsManager::getProfile(std::string_view car) const
+{
+    if (use_car_profiles_ && !car.empty()) {
+        auto it = car_profiles_.find(std::string(car));
+        if (it != car_profiles_.end()) {
+            return it->second;
+        }
+    }
+    return default_profile_;
+}
+
+void SettingsManager::setProfile(std::string_view car, const DspSettings& settings)
+{
+    const DspSettings clamped = clampSettings(settings);
+    if (!use_car_profiles_ || car.empty() || car == "default") {
+        default_profile_ = clamped;
+        return;
+    }
+    car_profiles_[std::string(car)] = clamped;
+}
+
+bool SettingsManager::hasProfile(std::string_view car) const
+{
+    return car_profiles_.find(std::string(car)) != car_profiles_.end();
+}
+
+std::vector<std::string> SettingsManager::listProfiles() const
+{
+    std::vector<std::string> names;
+    names.reserve(car_profiles_.size());
+    for (const auto& kv : car_profiles_) {
+        names.push_back(kv.first);
+    }
+    return names;
+}
+
+} // namespace irffb
