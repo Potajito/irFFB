@@ -45,8 +45,24 @@ void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
 {
     try {
         if (key == "mode") {
-            const int m = std::stoi(std::string(val));
-            s.mode = (m == 360) ? FfbMode::DirectFilter360 : FfbMode::DirectFilter720;
+            std::string val_str(val);
+            if (val_str == "360" || val_str == "direct360") {
+                s.mode = FfbMode::DirectFilter360;
+            } else if (val_str == "361" || val_str == "3600" || val_str == "predictive360" || val_str == "p360") {
+                s.mode = FfbMode::Predictive360;
+            } else if (val_str == "721" || val_str == "7200" || val_str == "predictive720" || val_str == "p720") {
+                s.mode = FfbMode::Predictive720;
+            } else {
+                try {
+                    const int m = std::stoi(val_str);
+                    if (m == 360) s.mode = FfbMode::DirectFilter360;
+                    else if (m == 361 || m == 3600) s.mode = FfbMode::Predictive360;
+                    else if (m == 721 || m == 7200) s.mode = FfbMode::Predictive720;
+                    else s.mode = FfbMode::DirectFilter720;
+                } catch (...) {
+                    s.mode = FfbMode::DirectFilter720;
+                }
+            }
         } else if (key == "max_force") {
             s.max_force = std::stoi(std::string(val));
         } else if (key == "min_force") {
@@ -129,6 +145,22 @@ void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
             s.slew_limiter_enabled = parseBool(val, s.slew_limiter_enabled);
         } else if (key == "slew_limiter_limit") {
             s.slew_limiter_limit = std::stof(std::string(val));
+        } else if (key == "prediction_enabled") {
+            s.prediction_enabled = parseBool(val, s.prediction_enabled);
+        } else if (key == "prediction_horizon") {
+            s.prediction_horizon = std::stoi(std::string(val));
+        } else if (key == "prediction_strength") {
+            s.prediction_strength = std::stof(std::string(val));
+        } else if (key == "prediction_limit") {
+            s.prediction_limit = std::stof(std::string(val));
+        } else if (key == "prediction_60hz") {
+            s.prediction_60hz = parseBool(val, s.prediction_60hz);
+        } else if (key == "prediction_60hz_horizon") {
+            s.prediction_60hz_horizon = std::stoi(std::string(val));
+        } else if (key == "prediction_60hz_strength") {
+            s.prediction_60hz_strength = std::stof(std::string(val));
+        } else if (key == "prediction_60hz_limit") {
+            s.prediction_60hz_limit = std::stof(std::string(val));
         }
     } catch (...) {
         // Ignore malformed values and keep existing field.
@@ -138,7 +170,11 @@ void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
 void writeProfileSection(std::ostream& out, std::string_view section, const DspSettings& s)
 {
     out << '[' << section << "]\n";
-    out << "mode=" << (s.mode == FfbMode::DirectFilter360 ? 360 : 720) << '\n';
+    int mode_num = 720;
+    if (s.mode == FfbMode::DirectFilter360) mode_num = 360;
+    else if (s.mode == FfbMode::Predictive360) mode_num = 361;
+    else if (s.mode == FfbMode::Predictive720) mode_num = 721;
+    out << "mode=" << mode_num << '\n';
     out << "max_force=" << s.max_force << '\n';
     out << "min_force=" << s.min_force << '\n';
     out << std::fixed << std::setprecision(2);
@@ -180,7 +216,15 @@ void writeProfileSection(std::ostream& out, std::string_view section, const DspS
     out << "slew_compressor_ratio=" << s.slew_compressor_ratio << '\n';
     out << "slew_compressor_peak_mode=" << (s.slew_compressor_peak_mode ? "true" : "false") << '\n';
     out << "slew_limiter_enabled=" << (s.slew_limiter_enabled ? "true" : "false") << '\n';
-    out << "slew_limiter_limit=" << s.slew_limiter_limit << "\n\n";
+    out << "slew_limiter_limit=" << s.slew_limiter_limit << '\n';
+    out << "prediction_enabled=" << (s.prediction_enabled ? "true" : "false") << '\n';
+    out << "prediction_horizon=" << s.prediction_horizon << '\n';
+    out << "prediction_strength=" << s.prediction_strength << '\n';
+    out << "prediction_limit=" << s.prediction_limit << '\n';
+    out << "prediction_60hz=" << (s.prediction_60hz ? "true" : "false") << '\n';
+    out << "prediction_60hz_horizon=" << s.prediction_60hz_horizon << '\n';
+    out << "prediction_60hz_strength=" << s.prediction_60hz_strength << '\n';
+    out << "prediction_60hz_limit=" << s.prediction_60hz_limit << "\n\n";
 }
 
 } // namespace
@@ -238,6 +282,13 @@ DspSettings SettingsManager::clampSettings(DspSettings s) noexcept
     s.slew_compressor_ratio = std::clamp(s.slew_compressor_ratio, 1.0f, 20.0f);
 
     s.slew_limiter_limit = std::clamp(s.slew_limiter_limit, 1.0f, 1500.0f);
+
+    s.prediction_horizon = std::clamp(s.prediction_horizon, 0, 12);
+    s.prediction_strength = std::clamp(s.prediction_strength, 0.0f, 5.0f);
+    s.prediction_limit = std::clamp(s.prediction_limit, 0.1f, 50.0f);
+    s.prediction_60hz_horizon = std::clamp(s.prediction_60hz_horizon, 0, 6);
+    s.prediction_60hz_strength = std::clamp(s.prediction_60hz_strength, 0.0f, 5.0f);
+    s.prediction_60hz_limit = std::clamp(s.prediction_60hz_limit, 0.1f, 50.0f);
 
     return s;
 }

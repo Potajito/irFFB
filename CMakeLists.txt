@@ -45,6 +45,7 @@ add_library(irffb_dsp STATIC
     src/dsp/adaptive_smoother.cpp
     src/dsp/dynamic_damping.cpp
     src/dsp/transient_enhancer.cpp
+    src/dsp/nlms_predictor.cpp
 )
 target_include_directories(irffb_dsp PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src

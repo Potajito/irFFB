@@ -42,6 +42,17 @@ inline constexpr float kOneOverG = 1.0f / kOneG;
     return t * t * (3.0f - 2.0f * t);
 }
 
+// 4-point cubic Hermite (Catmull-Rom) interpolation across [v1, v2] at parameter t [0.0, 1.0]
+// with boundary tangents defined by v0 and v3.
+[[nodiscard]] inline constexpr float interpolateHermite(float v0, float v1, float v2, float v3, float t) noexcept
+{
+    const float a = 2.0f * v1;
+    const float b = v2 - v0;
+    const float c = 2.0f * v0 - 5.0f * v1 + 4.0f * v2 - v3;
+    const float d = -v0 + 3.0f * v1 - 3.0f * v2 + v3;
+    return 0.5f * (a + b * t + c * t * t + d * t * t * t);
+}
+
 // Convert audio-style compression ratio N:1 (N >= 1) to rate (1 - 1/N)
 [[nodiscard]] inline constexpr float ratioToRate(float ratio) noexcept
 {

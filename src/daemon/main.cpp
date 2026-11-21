@@ -168,7 +168,7 @@ bool readBool(const std::vector<char>& buf, const VarSlot& slot, bool fallback =
     return buf[static_cast<size_t>(slot.offset)] != 0;
 }
 
-bool readShockArray(const std::vector<char>& buf,
+bool readFloatArray(const std::vector<char>& buf,
                     const VarSlot& slot,
                     std::array<float, kDirectInterpSamples>& dst)
 {
@@ -181,6 +181,13 @@ bool readShockArray(const std::vector<char>& buf,
     }
     std::memcpy(dst.data(), buf.data() + slot.offset, bytes);
     return true;
+}
+
+bool readShockArray(const std::vector<char>& buf,
+                    const VarSlot& slot,
+                    std::array<float, kDirectInterpSamples>& dst)
+{
+    return readFloatArray(buf, slot, dst);
 }
 
 void tryEnableRealtimePriority()
@@ -383,27 +390,51 @@ int main(int argc, char** argv)
             }
 
             const DspSettings cur_settings = shared_config.load();
-            if (shared_telem_in.consumeIfNew(last_telem_ver, telem_slot)) {
+            const bool new_telem = shared_telem_in.consumeIfNew(last_telem_ver, telem_slot);
+            if (new_telem) {
                 engine.effects().processTelemetry(telem_slot.frame, cur_settings, telem_slot.us_coefs, telem_slot.empirical_profile);
             }
 
-            bool got_packet = false;
-            int32_t latest_evdev_force = 0;
+            if (cur_settings.isPredictive()) {
+                // Mode 2: Predictive 360 Hz / 720 Hz Mode (Direct physics telemetry FFB)
+                // Drain any virtual uinput events non-blocking
+                uinput_wheel.pollEvents(0, nullptr, nullptr);
 
-            uinput_wheel.pollEvents(
-                10,
-                [&](const FfPacket& pkt) {
-                    if (pkt.type == FF_CONSTANT) {
-                        got_packet = true;
-                        latest_evdev_force = pkt.playing ? pkt.signed_force : 0;
+                if (new_telem) {
+                    if (telem_slot.frame.is_on_track) {
+                        const float raw_torque = telem_slot.frame.has_sw_torque_st
+                            ? telem_slot.frame.sw_torque_st[kDirectInterpSamples - 1]
+                            : telem_slot.frame.sw_torque;
+                        const int32_t raw_di = engine.effects().scaleTorque(raw_torque, cur_settings);
+                        rt_metrics.raw_di.store(raw_di, std::memory_order_relaxed);
+                        engine.processTelemetryFrameRealtime(telem_slot.frame, cur_settings, emit_force, read_wheel_x, &g_running);
+                    } else {
+                        emit_force(0, false);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     }
-                },
-                nullptr);
+                } else {
+                    std::this_thread::sleep_for(std::chrono::microseconds(500));
+                }
+            } else {
+                // Mode 1: Direct Filter Mode (Intercepts Proton 60 Hz DirectInput FFB)
+                bool got_packet = false;
+                int32_t latest_evdev_force = 0;
 
-            if (got_packet) {
-                const int32_t raw_di = EvdevWheel::evdevToDi(latest_evdev_force);
-                rt_metrics.raw_di.store(raw_di, std::memory_order_relaxed);
-                engine.processPacketRealtime(raw_di, cur_settings, emit_force, read_wheel_x, &g_running);
+                uinput_wheel.pollEvents(
+                    10,
+                    [&](const FfPacket& pkt) {
+                        if (pkt.type == FF_CONSTANT) {
+                            got_packet = true;
+                            latest_evdev_force = pkt.playing ? pkt.signed_force : 0;
+                        }
+                    },
+                    nullptr);
+
+                if (got_packet) {
+                    const int32_t raw_di = EvdevWheel::evdevToDi(latest_evdev_force);
+                    rt_metrics.raw_di.store(raw_di, std::memory_order_relaxed);
+                    engine.processPacketRealtime(raw_di, cur_settings, emit_force, read_wheel_x, &g_running);
+                }
             }
         }
 
@@ -430,6 +461,7 @@ int main(int argc, char** argv)
         VarSlot s_steer, s_steer_max, s_sw_torque, s_on_track, s_rpm;
         VarSlot s_lf_st, s_rf_st, s_cf_st;
         VarSlot s_lf_vel_st, s_rf_vel_st, s_cf_vel_st;
+        VarSlot s_sw_torque_st, s_pitch_rate_st, s_pitch_rate, s_sw_vel;
 
         std::string active_car;
         float car_redline = 0.0f;
@@ -437,6 +469,8 @@ int main(int argc, char** argv)
         const EmpiricalCalibrationProfile* active_empirical_profile = nullptr;
         bool was_connected = false;
         auto last_valid_tick_time = std::chrono::steady_clock::time_point{};
+        float last_steer_angle = 0.0f;
+        float last_pitch_rate = 0.0f;
 
         while (g_running.load(std::memory_order_relaxed)) {
             if (!mirror.isOpen()) {
@@ -448,6 +482,8 @@ int main(int argc, char** argv)
                         active_car.clear();
                         active_us_coefs = nullptr;
                         active_empirical_profile = nullptr;
+                        last_steer_angle = 0.0f;
+                        last_pitch_rate = 0.0f;
                         {
                             std::lock_guard<std::mutex> lk(display_telem.mtx);
                             display_telem.connected = false;
@@ -523,6 +559,10 @@ int main(int argc, char** argv)
                     s_lf_vel_st = findVar(mirror, "LFshockVel_ST");
                     s_rf_vel_st = findVar(mirror, "RFshockVel_ST");
                     s_cf_vel_st = findVar(mirror, "CFshockVel_ST");
+                    s_sw_torque_st = findVar(mirror, "SteeringWheelTorque_ST");
+                    s_pitch_rate_st = findVar(mirror, "PitchRate_ST");
+                    s_pitch_rate = findVar(mirror, "PitchRate");
+                    s_sw_vel = findVar(mirror, "SteeringWheelVelocity");
                     vars_resolved = true;
                 }
 
@@ -537,6 +577,35 @@ int main(int argc, char** argv)
                 frame.steer_max = readFloat(row_buf, s_steer_max);
                 frame.sw_torque = readFloat(row_buf, s_sw_torque);
                 frame.is_on_track = readBool(row_buf, s_on_track);
+
+                frame.has_sw_torque_st = readFloatArray(row_buf, s_sw_torque_st, frame.sw_torque_st);
+                if (!frame.has_sw_torque_st) {
+                    frame.sw_torque_st.fill(frame.sw_torque);
+                }
+
+                std::array<float, kDirectInterpSamples> pitch_rate_st{};
+                if (readFloatArray(row_buf, s_pitch_rate_st, pitch_rate_st)) {
+                    frame.pitch_rate = pitch_rate_st[kDirectInterpSamples - 1]; // Newest sample
+                } else {
+                    frame.pitch_rate = readFloat(row_buf, s_pitch_rate);
+                }
+
+                const float half_lock = (frame.steer_max > 0.0f) ? frame.steer_max : 1.0f;
+                frame.wheel_position = frame.steer / half_lock;
+
+                float steer_vel = 0.0f;
+                if (s_sw_vel.offset >= 0) {
+                    steer_vel = readFloat(row_buf, s_sw_vel);
+                } else {
+                    steer_vel = (frame.steer - last_steer_angle) * 60.0f;
+                }
+                last_steer_angle = frame.steer;
+                frame.steer_vel = steer_vel;
+                frame.wheel_velocity = steer_vel / half_lock;
+
+                frame.pitch_accel = (frame.pitch_rate - last_pitch_rate) * 60.0f;
+                last_pitch_rate = frame.pitch_rate;
+
                 frame.has_lf_rf_st =
                     readShockArray(row_buf, s_lf_st, frame.lf_shock_defl_st) &&
                     readShockArray(row_buf, s_rf_st, frame.rf_shock_defl_st);
@@ -578,6 +647,8 @@ int main(int argc, char** argv)
                         active_car.clear();
                         active_us_coefs = nullptr;
                         active_empirical_profile = nullptr;
+                        last_steer_angle = 0.0f;
+                        last_pitch_rate = 0.0f;
 
                         {
                             std::lock_guard<std::mutex> lk(display_telem.mtx);

@@ -572,15 +572,21 @@ class MainWindow(QMainWindow):
 
         self._mode_720 = QRadioButton("Direct Filter 720 Hz (12-tap FIR)", card)
         self._mode_360 = QRadioButton("Direct Filter 360 Hz (6-tap FIR)", card)
+        self._mode_pred_720 = QRadioButton("Predictive 720 Hz (360 Hz NLMS)", card)
+        self._mode_pred_360 = QRadioButton("Predictive 360 Hz (360 Hz NLMS)", card)
         self._mode_720.setChecked(True)
 
         self._mode_group = QButtonGroup(self)
         self._mode_group.addButton(self._mode_720, 720)
         self._mode_group.addButton(self._mode_360, 360)
+        self._mode_group.addButton(self._mode_pred_720, 721)
+        self._mode_group.addButton(self._mode_pred_360, 361)
 
         mode_row.addWidget(mode_label)
         mode_row.addWidget(self._mode_720)
         mode_row.addWidget(self._mode_360)
+        mode_row.addWidget(self._mode_pred_720)
+        mode_row.addWidget(self._mode_pred_360)
         mode_row.addStretch(1)
 
         opts_row = QHBoxLayout()
@@ -679,6 +685,8 @@ class MainWindow(QMainWindow):
             slider.setEnabled(enabled)
         self._mode_720.setEnabled(enabled)
         self._mode_360.setEnabled(enabled)
+        self._mode_pred_720.setEnabled(enabled)
+        self._mode_pred_360.setEnabled(enabled)
         self._use_360_cb.setEnabled(enabled)
         self._reduce_parked_cb.setEnabled(enabled)
         self._telemetry_panel.setEnabled(enabled)
@@ -735,6 +743,10 @@ class MainWindow(QMainWindow):
             mode = int(settings.get("mode", 720))
             if mode == 360:
                 self._mode_360.setChecked(True)
+            elif mode == 361 or mode == 3600:
+                self._mode_pred_360.setChecked(True)
+            elif mode == 721 or mode == 7200:
+                self._mode_pred_720.setChecked(True)
             else:
                 self._mode_720.setChecked(True)
 
@@ -784,7 +796,7 @@ class MainWindow(QMainWindow):
     def _on_mode_toggled(self, mode_id: int, checked: bool) -> None:
         if self._applying_remote or not checked:
             return
-        self._ipc.send_settings({"mode": 360 if mode_id == 360 else 720})
+        self._ipc.send_settings({"mode": mode_id})
 
     def _on_use_360_toggled(self, checked: bool) -> None:
         if self._applying_remote:

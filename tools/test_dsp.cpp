@@ -12,6 +12,9 @@
 
 namespace {
 
+using namespace irffb;
+using namespace irffb::mathz;
+
 int g_failures = 0;
 
 void check(bool cond, const char* msg)
@@ -726,6 +729,188 @@ void testPhase2IntegratedPipeline()
     check(us_per_tick < 50.0, "Per-tick DSP pipeline execution takes < 50 us (real-time safe)");
 }
 
+void testInterpolateHermite()
+{
+    std::printf("Testing cubic Hermite interpolation (MathZ.InterpolateHermite)...\n");
+
+    const float y0 = mathz::interpolateHermite(0.0f, 1.0f, 2.0f, 3.0f, 0.0f);
+    const float y_mid = mathz::interpolateHermite(0.0f, 1.0f, 2.0f, 3.0f, 0.5f);
+    const float y1 = mathz::interpolateHermite(0.0f, 1.0f, 2.0f, 3.0f, 1.0f);
+
+    check(std::fabs(y0 - 1.0f) < 1e-5f, "Hermite t=0 returns v1");
+    check(std::fabs(y_mid - 1.5f) < 1e-5f, "Hermite linear mid-point is exact");
+    check(std::fabs(y1 - 2.0f) < 1e-5f, "Hermite t=1 returns v2");
+
+    const float peak = mathz::interpolateHermite(0.0f, 5.0f, 5.0f, 0.0f, 0.5f);
+    check(peak > 5.0f, "Hermite curve overshoots slightly for curvature preserving peak");
+    check(std::fabs(peak - 5.625f) < 1e-4f, "Hermite Catmull-Rom peak value matches analytical 5.625");
+}
+
+void testNlmsVectorMath()
+{
+    std::printf("Testing SIMD NLMS vector operations (dotProduct, sumSquares, vectorSaxpy)...\n");
+
+    alignas(64) std::array<float, NlmsPredictor::kPaddedFeatureCount> a{};
+    alignas(64) std::array<float, NlmsPredictor::kPaddedFeatureCount> b{};
+    alignas(64) std::array<float, NlmsPredictor::kPaddedFeatureCount> dst{};
+
+    float scalar_dot = 0.0f;
+    float scalar_norm = 0.0f;
+
+    for (size_t i = 0; i < NlmsPredictor::kPaddedFeatureCount; ++i) {
+        a[i] = static_cast<float>(i + 1) * 0.1f;
+        b[i] = static_cast<float>(64 - i) * 0.05f;
+        dst[i] = 1.0f;
+        scalar_dot += a[i] * b[i];
+        scalar_norm += a[i] * a[i];
+    }
+
+    const float simd_dot = NlmsPredictor::dotProduct(a.data(), b.data(), NlmsPredictor::kPaddedFeatureCount);
+    const float simd_norm = NlmsPredictor::sumSquares(a.data(), NlmsPredictor::kPaddedFeatureCount);
+
+    check(std::fabs(simd_dot - scalar_dot) < 1e-4f, "SIMD dot product matches scalar reference within 1e-4");
+    check(std::fabs(simd_norm - scalar_norm) < 1e-4f, "SIMD sum-of-squares matches scalar reference within 1e-4");
+
+    NlmsPredictor::vectorSaxpy(dst.data(), a.data(), 2.5f, NlmsPredictor::kPaddedFeatureCount);
+    for (size_t i = 0; i < NlmsPredictor::kPaddedFeatureCount; ++i) {
+        const float expected = 1.0f + 2.5f * a[i];
+        check(std::fabs(dst[i] - expected) < 1e-4f, "vectorSaxpy matches scalar reference");
+    }
+}
+
+void testNlmsPredictor360Hz()
+{
+    std::printf("Testing 360 Hz NLMS Predictor bank (PredictionModule)...\n");
+
+    NlmsPredictor pred;
+    check(!pred.predictionsValid(), "Predictor starts with predictions invalid (filling ring)");
+    check(pred.weight(0, 0) == 1.0f, "Predictor initializes with persistence (weight 0 = 1.0)");
+
+    std::array<float, 6> const_frame = {10.0f, 10.0f, 10.0f, 10.0f, 10.0f, 10.0f};
+    for (int f = 0; f < 15; ++f) {
+        pred.ingestFrameAndPredict(const_frame, 0.0f, 0.0f, 0.0f, 0.0f, 45.0f, 6);
+    }
+    check(pred.predictionsValid(), "Predictor becomes valid after filling history ring (> 66 samples)");
+
+    for (size_t i = 0; i < 6; ++i) {
+        const float out = pred.process(i, 10.0f, 10.0f, const_frame, 1.5f, 5.0f);
+        check(std::fabs(out - 10.0f) < 0.1f, "Predictor output on constant input matches truth");
+    }
+
+    std::array<float, 6> ramp_frame = {10.0f, 10.5f, 11.0f, 11.5f, 12.0f, 12.5f};
+    pred.ingestFrameAndPredict(ramp_frame, 0.1f, 0.05f, 0.2f, 0.01f, 45.0f, 2);
+    const float ramp_out0 = pred.process(0, 10.0f, 10.0f, ramp_frame, 1.0f, 5.0f);
+    check(std::fabs(ramp_out0 - 11.0f) < 1e-4f, "Exact intra-frame anchoring returns ground truth for horizon 2");
+
+    const float clamped_out = pred.process(0, 10.0f, 10.0f, ramp_frame, 10.0f, 0.5f);
+    check(clamped_out <= 10.5001f, "Correction is clamped to limit");
+
+    pred.setHorizon(12);
+    check(!pred.predictionsValid(), "Setting a new horizon resets filters and invalidates predictions");
+}
+
+void testNlmsPredictor60Hz()
+{
+    std::printf("Testing 60 Hz NLMS Predictor (Prediction60HzModule)...\n");
+
+    NlmsPredictor60Hz pred60;
+    check(!pred60.initialized(), "60 Hz predictor starts uninitialized");
+
+    for (int f = 0; f < 25; ++f) {
+        pred60.ingestFrameAndPredict(15.0f, 0.0f, 0.0f, 0.0f, 45.0f, 2, 1.0f, 5.0f);
+    }
+    check(pred60.initialized(), "60 Hz predictor becomes initialized after lookback fills (> 20 frames)");
+
+    const float out = pred60.process(15.0f);
+    check(std::fabs(out - 15.0f) < 0.2f, "60 Hz predictor matches steady torque");
+}
+
+void testDualModeEngineTelemetryUpsampling()
+{
+    std::printf("Testing Dual-Mode FfbEngine telemetry upsampling & Hermite interpolation...\n");
+
+    FfbEngine engine;
+    DspSettings settings;
+    settings.mode = FfbMode::Predictive720;
+    settings.max_force = 40;
+    settings.prediction_enabled = true;
+    settings.prediction_horizon = 6;
+    settings.prediction_strength = 1.5f;
+
+    TelemetryFrame frame;
+    frame.is_on_track = true;
+    frame.speed = 25.0f;
+    frame.steer = 0.1f;
+    frame.steer_max = 0.5f;
+    frame.has_sw_torque_st = true;
+    frame.sw_torque_st = {12.0f, 12.2f, 12.5f, 12.8f, 13.0f, 13.2f};
+    frame.wheel_position = 0.2f;
+    frame.wheel_velocity = 0.01f;
+
+    std::array<int32_t, kDirect720Samples> samples720{};
+    const size_t count720 = engine.upsampleTelemetryFrame(frame, settings, samples720);
+
+    check(count720 == 12, "Predictive720 generates exactly 12 Hermite upsampled samples");
+    for (size_t i = 0; i < 12; ++i) {
+        check(samples720[i] > 0, "Upsampled torque samples are positive non-zero");
+    }
+
+    settings.mode = FfbMode::Predictive360;
+    std::array<int32_t, kDirect720Samples> samples360{};
+    const size_t count360 = engine.upsampleTelemetryFrame(frame, settings, samples360);
+    check(count360 == 6, "Predictive360 generates exactly 6 direct telemetry samples");
+}
+
+void testPhase3IntegratedPlayout()
+{
+    std::printf("Testing Phase 3 integrated telemetry predictive playout performance...\n");
+
+    FfbEngine engine;
+    DspSettings settings;
+    settings.mode = FfbMode::Predictive720;
+    settings.max_force = 45;
+    settings.prediction_enabled = true;
+    settings.soft_limiter_enabled = true;
+    settings.adaptive_smoother_enabled = true;
+    settings.adaptive_smoother_amount = 0.3f;
+    settings.dynamic_damping_enabled = true;
+    settings.transient_enhancer_enabled = true;
+    settings.slew_compressor_enabled = true;
+
+    TelemetryFrame frame;
+    frame.is_on_track = true;
+    frame.speed = 30.0f;
+    frame.steer = 0.15f;
+    frame.steer_max = 0.55f;
+    frame.has_sw_torque_st = true;
+
+    timespec t0{}, t1{};
+    ::clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    constexpr int kFrames = 100;
+    for (int f = 0; f < kFrames; ++f) {
+        for (size_t s = 0; s < 6; ++s) {
+            frame.sw_torque_st[s] = 15.0f + std::sin(static_cast<float>(f * 6 + s) * 0.05f) * 10.0f;
+        }
+        std::array<int32_t, kDirect720Samples> samples{};
+        const size_t n = engine.upsampleTelemetryFrame(frame, settings, samples);
+        for (size_t i = 0; i < n; ++i) {
+            bool clipped = false;
+            engine.effects().finalizeForce(samples[i], 0.0f, settings, clipped, 1.0f / 720.0f);
+        }
+    }
+
+    ::clock_gettime(CLOCK_MONOTONIC, &t1);
+    const uint64_t elapsed_ns = (static_cast<uint64_t>(t1.tv_sec - t0.tv_sec) * 1000000000ULL) +
+                                (t1.tv_nsec - t0.tv_nsec);
+    const double elapsed_us = static_cast<double>(elapsed_ns) / 1000.0;
+    const double us_per_frame = elapsed_us / static_cast<double>(kFrames);
+
+    std::printf("  Phase 3 pipeline: %d frames (1200 720Hz ticks) in %.1f us (%.2f us/frame, budget 16666 us)\n",
+                kFrames, elapsed_us, us_per_frame);
+    check(us_per_frame < 100.0, "Integrated 360 Hz NLMS prediction + 720 Hz playout takes < 100 us per frame");
+}
+
 } // namespace
 
 int main()
@@ -751,8 +936,17 @@ int main()
     testSlewCompressorAndLimiter();
     testPhase2IntegratedPipeline();
 
+    // Marvin's Algorithms (Phase 3)
+    std::printf("Running irFFB Marvin Phase 3 unit tests...\n");
+    testInterpolateHermite();
+    testNlmsVectorMath();
+    testNlmsPredictor360Hz();
+    testNlmsPredictor60Hz();
+    testDualModeEngineTelemetryUpsampling();
+    testPhase3IntegratedPlayout();
+
     if (g_failures == 0) {
-        std::printf("ALL DSP & MARVIN PHASE 1 + 2 TESTS PASSED!\n");
+        std::printf("ALL DSP & MARVIN PHASE 1, 2 & 3 TESTS PASSED!\n");
         return 0;
     }
     std::fprintf(stderr, "%d test(s) FAILED.\n", g_failures);

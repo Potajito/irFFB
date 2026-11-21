@@ -43,10 +43,13 @@ void FfbEngine::sleepSpinUntilNs(uint64_t target_ns) noexcept
 void FfbEngine::reset()
 {
     effects_.reset();
+    predictor_.reset();
+    predictor_60hz_.reset();
     prod12_.fill(0.0f);
     prod6_.fill(0.0f);
     last_susp_force_ = 0.0f;
     last_yaw_force_ = 0.0f;
+    last_pred_torque_ = 0.0f;
 }
 
 size_t FfbEngine::upsamplePacket(int32_t raw_force_di,
@@ -54,6 +57,9 @@ size_t FfbEngine::upsamplePacket(int32_t raw_force_di,
                                  std::array<int32_t, kDirect720Samples>& out_raw_samples) noexcept
 {
     float s = static_cast<float>(raw_force_di);
+    if (settings.prediction_60hz) {
+        s = predictor_60hz_.process(s);
+    }
     if (!settings.use_360) {
         s += static_cast<float>(effects_.scaleTorque(effects_.suspForce(), settings));
     }
@@ -61,7 +67,7 @@ size_t FfbEngine::upsamplePacket(int32_t raw_force_di,
     const auto& susp_st = effects_.suspForceST();
     const auto& yaw = effects_.yawForce();
 
-    if (settings.mode == FfbMode::DirectFilter720) {
+    if (settings.is720Hz()) {
         prod12_[0] = s * kFirC12[0];
         int32_t r = static_cast<int32_t>(sum12(prod12_));
         if (settings.use_360) {
@@ -126,7 +132,123 @@ void FfbEngine::processPacketRealtime(int32_t raw_force_di,
     std::array<int32_t, kDirect720Samples> samples{};
     const uint64_t start_ns = monotonicNowNs();
     const size_t count = upsamplePacket(raw_force_di, settings, samples);
-    const uint64_t step_ns = (settings.mode == FfbMode::DirectFilter720) ? kStepNs720 : kStepNs360;
+    const uint64_t step_ns = settings.is720Hz() ? kStepNs720 : kStepNs360;
+
+    for (size_t i = 0; i < count; ++i) {
+        if (running && !running->load(std::memory_order_relaxed)) {
+            break;
+        }
+        if (i > 0) {
+            sleepSpinUntilNs(start_ns + static_cast<uint64_t>(i) * step_ns);
+            if (running && !running->load(std::memory_order_relaxed)) {
+                break;
+            }
+        }
+
+        const float dt_s = (step_ns == kStepNs720) ? (1.0f / 720.0f) : (1.0f / 360.0f);
+        effects_.stepProtection(dt_s, settings);
+
+        float damping_di = 0.0f;
+        if (get_wheel_x) {
+            const int32_t wheel_x = get_wheel_x();
+            damping_di = effects_.computeDamping(wheel_x, monotonicNowNs(), settings);
+        }
+
+        bool clipped = false;
+        const int32_t final_force = effects_.finalizeForce(samples[i], damping_di, settings, clipped, dt_s);
+        ++total_samples_;
+        if (clipped) {
+            ++clipped_samples_;
+        }
+
+        if (on_output) {
+            on_output(final_force, clipped);
+        }
+    }
+}
+
+size_t FfbEngine::upsampleTelemetryFrame(const TelemetryFrame& frame,
+                                         const DspSettings& settings,
+                                         std::array<int32_t, kDirect720Samples>& out_raw_samples) noexcept
+{
+    std::array<float, kDirectInterpSamples> raw_torque_st{};
+    if (frame.has_sw_torque_st) {
+        raw_torque_st = frame.sw_torque_st;
+    } else {
+        raw_torque_st.fill(frame.sw_torque);
+    }
+
+    std::array<float, kDirectInterpSamples> pred_st = raw_torque_st;
+    if (settings.prediction_enabled) {
+        predictor_.ingestFrameAndPredict(
+            raw_torque_st,
+            frame.wheel_position,
+            frame.wheel_velocity,
+            frame.v_y,
+            frame.pitch_rate,
+            static_cast<float>(settings.max_force),
+            settings.prediction_horizon
+        );
+        for (size_t i = 0; i < kDirectInterpSamples; ++i) {
+            pred_st[i] = predictor_.process(
+                i,
+                pred_st[i],
+                raw_torque_st[i],
+                raw_torque_st,
+                settings.prediction_strength,
+                settings.prediction_limit
+            );
+        }
+    }
+
+    const auto& susp_st = effects_.suspForceST();
+    const auto& yaw = effects_.yawForce();
+
+    for (size_t i = 0; i < kDirectInterpSamples; ++i) {
+        pred_st[i] += yaw[i];
+        if (settings.use_360) {
+            pred_st[i] += susp_st[i];
+        } else {
+            pred_st[i] += effects_.suspForce();
+        }
+    }
+
+    if (settings.is720Hz()) {
+        // Upsample 6 samples to 12 samples via 4-point cubic Hermite interpolation
+        for (size_t k = 0; k < kDirect720Samples; ++k) {
+            const size_t i = k >> 1; // 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5
+            const float t = (k & 1U) ? 0.5f : 0.0f;
+
+            const float v0 = (i == 0) ? last_pred_torque_ : pred_st[i - 1];
+            const float v1 = pred_st[i];
+            const float v2 = (i + 1 < kDirectInterpSamples) ? pred_st[i + 1] : pred_st[kDirectInterpSamples - 1];
+            const float v3 = (i + 2 < kDirectInterpSamples) ? pred_st[i + 2] : pred_st[kDirectInterpSamples - 1];
+
+            const float interp_nm = mathz::interpolateHermite(v0, v1, v2, v3, t);
+            out_raw_samples[k] = effects_.scaleTorque(interp_nm, settings);
+        }
+        last_pred_torque_ = pred_st[kDirectInterpSamples - 1];
+        return kDirect720Samples;
+    }
+
+    // 360 Hz output
+    for (size_t i = 0; i < kDirectInterpSamples; ++i) {
+        out_raw_samples[i] = effects_.scaleTorque(pred_st[i], settings);
+    }
+    last_pred_torque_ = pred_st[kDirectInterpSamples - 1];
+    return kDirectInterpSamples;
+}
+
+void FfbEngine::processTelemetryFrameRealtime(const TelemetryFrame& frame,
+                                             const DspSettings& settings,
+                                             const OutputCallback& on_output,
+                                             const WheelPosCallback& get_wheel_x,
+                                             const std::atomic<bool>* running)
+{
+    std::array<int32_t, kDirect720Samples> samples{};
+    const uint64_t start_ns = monotonicNowNs();
+    const size_t count = upsampleTelemetryFrame(frame, settings, samples);
+    const uint64_t step_ns = settings.is720Hz() ? kStepNs720 : kStepNs360;
 
     for (size_t i = 0; i < count; ++i) {
         if (running && !running->load(std::memory_order_relaxed)) {

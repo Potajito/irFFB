@@ -28,9 +28,21 @@ inline constexpr float kShockDeflSentinel = -10000.0f;
 
 enum class FfbMode
 {
-    DirectFilter360,
-    DirectFilter720
+    DirectFilter360 = 0,
+    DirectFilter720 = 1,
+    Predictive360 = 2,
+    Predictive720 = 3
 };
+
+inline constexpr bool isPredictiveMode(FfbMode mode) noexcept
+{
+    return mode == FfbMode::Predictive360 || mode == FfbMode::Predictive720;
+}
+
+inline constexpr bool is720HzMode(FfbMode mode) noexcept
+{
+    return mode == FfbMode::DirectFilter720 || mode == FfbMode::Predictive720;
+}
 
 struct DspSettings
 {
@@ -90,6 +102,19 @@ struct DspSettings
     bool slew_limiter_enabled = false;
     float slew_limiter_limit = 360.0f;       // Nm/s [1.0..1500.0]
 
+    // Phase 3: Step 3.1 & 3.2 NLMS Predictor & 360 Hz Telemetry
+    bool prediction_enabled = false;
+    int32_t prediction_horizon = 6;       // 360 Hz sub-ticks [0..12], default K6 (~16.7 ms)
+    float prediction_strength = 1.5f;     // [0.0..3.0], default 1.5 (150%)
+    float prediction_limit = 5.0f;        // Nm [0.5..30.0], default 5.0 Nm
+    bool prediction_60hz = false;         // 60 Hz predictor toggle for Direct Filter mode
+    int32_t prediction_60hz_horizon = 2;  // 60 Hz frames [1..4], default 2 (~33.3 ms)
+    float prediction_60hz_strength = 1.0f;// default 1.0 (100%)
+    float prediction_60hz_limit = 5.0f;   // default 5.0 Nm
+
+    bool isPredictive() const noexcept { return isPredictiveMode(mode); }
+    bool is720Hz() const noexcept { return is720HzMode(mode); }
+
     float scaleFactor() const noexcept;
     int32_t minForceDi() const noexcept;
     float bumpsFactor() const noexcept;
@@ -109,6 +134,17 @@ struct TelemetryFrame
     float steer_max = 0.0f;  // rad
     float sw_torque = 0.0f;  // Nm
     bool is_on_track = false;
+
+    // Phase 3: 360 Hz Steering shaft torque array (SteeringWheelTorque_ST[6])
+    bool has_sw_torque_st = false;
+    std::array<float, kDirectInterpSamples> sw_torque_st{};
+
+    // Phase 3: Auxiliary kinematics for NLMS prediction
+    float pitch_rate = 0.0f;     // rad/s (newest sample of PitchRate_ST or PitchRate)
+    float pitch_accel = 0.0f;    // rad/s^2 (Pitch acceleration = (PitchRate - PrevPitchRate) * 60)
+    float steer_vel = 0.0f;      // rad/s (Steering wheel velocity)
+    float wheel_position = 0.0f; // normalized to car half-lock [-1.0..1.0]
+    float wheel_velocity = 0.0f; // half-locks per second
 
     bool has_lf_rf_st = false;
     std::array<float, kDirectInterpSamples> lf_shock_defl_st{};

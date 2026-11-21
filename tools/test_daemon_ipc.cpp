@@ -98,6 +98,15 @@ void testSettingsPersistence()
     def.slew_limiter_enabled = true;
     def.slew_limiter_limit = 450.0f;
 
+    def.prediction_enabled = true;
+    def.prediction_horizon = 8;
+    def.prediction_strength = 1.75f;
+    def.prediction_limit = 6.5f;
+    def.prediction_60hz = true;
+    def.prediction_60hz_horizon = 3;
+    def.prediction_60hz_strength = 1.25f;
+    def.prediction_60hz_limit = 4.0f;
+
     mgr.setDefaultProfile(def);
 
     DspSettings mx5 = def;
@@ -167,6 +176,15 @@ void testSettingsPersistence()
     assert(loaded.defaultProfile().slew_limiter_enabled == true);
     assert(std::fabs(loaded.defaultProfile().slew_limiter_limit - 450.0f) < 1e-4f);
 
+    assert(loaded.defaultProfile().prediction_enabled == true);
+    assert(loaded.defaultProfile().prediction_horizon == 8);
+    assert(std::fabs(loaded.defaultProfile().prediction_strength - 1.75f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().prediction_limit - 6.5f) < 1e-4f);
+    assert(loaded.defaultProfile().prediction_60hz == true);
+    assert(loaded.defaultProfile().prediction_60hz_horizon == 3);
+    assert(std::fabs(loaded.defaultProfile().prediction_60hz_strength - 1.25f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().prediction_60hz_limit - 4.0f) < 1e-4f);
+
     std::filesystem::remove(tmp_ini);
     std::printf("  [PASS] SettingsManager INI persistence & clamping\n");
 }
@@ -222,7 +240,9 @@ void testIpcRoundTrip()
         "\"dynamic_damping_enabled\":true,\"dynamic_damping_strength\":0.30,\"dynamic_damping_accel_thresh\":1200.0,"
         "\"transient_enhancer_enabled\":true,\"transient_enhancer_gain\":2.0,"
         "\"slew_compressor_enabled\":true,\"slew_compressor_threshold\":90.0,"
-        "\"slew_limiter_enabled\":true,\"slew_limiter_limit\":400.0}\n"
+        "\"slew_limiter_enabled\":true,\"slew_limiter_limit\":400.0,"
+        "\"prediction_enabled\":true,\"prediction_horizon\":7,\"prediction_strength\":1.80,\"prediction_limit\":6.0,"
+        "\"prediction_60hz\":true,\"prediction_60hz_horizon\":2,\"prediction_60hz_strength\":1.10,\"prediction_60hz_limit\":4.5}\n"
         "{\"type\":\"get_state\"}\n"
         "{\"type\":\"reset_clip\"}\n";
     const ssize_t wn = ::send(client, cmds, std::strlen(cmds), 0);
@@ -264,6 +284,14 @@ void testIpcRoundTrip()
     assert(std::fabs(active_settings.slew_compressor_threshold - 90.0f) < 1e-4f);
     assert(active_settings.slew_limiter_enabled == true);
     assert(std::fabs(active_settings.slew_limiter_limit - 400.0f) < 1e-4f);
+    assert(active_settings.prediction_enabled == true);
+    assert(active_settings.prediction_horizon == 7);
+    assert(std::fabs(active_settings.prediction_strength - 1.80f) < 1e-4f);
+    assert(std::fabs(active_settings.prediction_limit - 6.0f) < 1e-4f);
+    assert(active_settings.prediction_60hz == true);
+    assert(active_settings.prediction_60hz_horizon == 2);
+    assert(std::fabs(active_settings.prediction_60hz_strength - 1.10f) < 1e-4f);
+    assert(std::fabs(active_settings.prediction_60hz_limit - 4.5f) < 1e-4f);
     assert(reset_clip_called);
 
     ::close(client);

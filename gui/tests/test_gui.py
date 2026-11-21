@@ -207,6 +207,13 @@ def test_main_window_sync_and_car_switch(qapp: QApplication) -> None:
     win._mode_720.setChecked(True)
     assert sent_patches[-1] == {"mode": 720}
 
+    # User switches to predictive modes
+    win._mode_pred_720.setChecked(True)
+    assert sent_patches[-1] == {"mode": 721}
+
+    win._mode_pred_360.setChecked(True)
+    assert sent_patches[-1] == {"mode": 361}
+
     # Automatic car switch from daemon
     client.settingsReceived.emit({"car": "dallara_p217", "mode": 720, "max_force": 65})
     assert win._car_label.text() == "dallara_p217"

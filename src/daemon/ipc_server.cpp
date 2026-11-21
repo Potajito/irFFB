@@ -413,9 +413,11 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         "\"transient_enhancer_enabled\":%s,\"transient_enhancer_cutoff\":%.2f,\"transient_enhancer_gain\":%.2f,"
         "\"slew_compressor_enabled\":%s,\"slew_compressor_threshold\":%.2f,\"slew_compressor_knee\":%.2f,"
         "\"slew_compressor_ratio\":%.2f,\"slew_compressor_peak_mode\":%s,"
-        "\"slew_limiter_enabled\":%s,\"slew_limiter_limit\":%.2f}\n",
+        "\"slew_limiter_enabled\":%s,\"slew_limiter_limit\":%.2f,"
+        "\"prediction_enabled\":%s,\"prediction_horizon\":%d,\"prediction_strength\":%.2f,\"prediction_limit\":%.2f,"
+        "\"prediction_60hz\":%s,\"prediction_60hz_horizon\":%d,\"prediction_60hz_strength\":%.2f,\"prediction_60hz_limit\":%.2f}\n",
         car_esc.c_str(),
-        (s.mode == FfbMode::DirectFilter360) ? 360 : 720,
+        (s.mode == FfbMode::DirectFilter360) ? 360 : ((s.mode == FfbMode::Predictive360) ? 361 : ((s.mode == FfbMode::Predictive720) ? 721 : 720)),
         s.max_force,
         s.min_force,
         static_cast<double>(s.bumps),
@@ -456,7 +458,15 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         static_cast<double>(s.slew_compressor_ratio),
         s.slew_compressor_peak_mode ? "true" : "false",
         s.slew_limiter_enabled ? "true" : "false",
-        static_cast<double>(s.slew_limiter_limit));
+        static_cast<double>(s.slew_limiter_limit),
+        s.prediction_enabled ? "true" : "false",
+        s.prediction_horizon,
+        static_cast<double>(s.prediction_strength),
+        static_cast<double>(s.prediction_limit),
+        s.prediction_60hz ? "true" : "false",
+        s.prediction_60hz_horizon,
+        static_cast<double>(s.prediction_60hz_strength),
+        static_cast<double>(s.prediction_60hz_limit));
     return std::string(buf);
 }
 
@@ -557,7 +567,16 @@ DspSettings IpcServer::applySettingsPatch(const DspSettings& base, std::string_v
     bool flag = false;
 
     if (extractJsonNumber(json, "mode", num)) {
-        s.mode = (static_cast<int>(num) == 360) ? FfbMode::DirectFilter360 : FfbMode::DirectFilter720;
+        const int m = static_cast<int>(num);
+        if (m == 360) {
+            s.mode = FfbMode::DirectFilter360;
+        } else if (m == 361 || m == 3600) {
+            s.mode = FfbMode::Predictive360;
+        } else if (m == 721 || m == 7200) {
+            s.mode = FfbMode::Predictive720;
+        } else {
+            s.mode = FfbMode::DirectFilter720;
+        }
     }
     if (extractJsonNumber(json, "max_force", num)) {
         s.max_force = static_cast<int32_t>(num);
@@ -681,6 +700,30 @@ DspSettings IpcServer::applySettingsPatch(const DspSettings& base, std::string_v
     }
     if (extractJsonNumber(json, "slew_limiter_limit", num)) {
         s.slew_limiter_limit = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "prediction_enabled", flag)) {
+        s.prediction_enabled = flag;
+    }
+    if (extractJsonNumber(json, "prediction_horizon", num)) {
+        s.prediction_horizon = static_cast<int32_t>(num);
+    }
+    if (extractJsonNumber(json, "prediction_strength", num)) {
+        s.prediction_strength = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "prediction_limit", num)) {
+        s.prediction_limit = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "prediction_60hz", flag)) {
+        s.prediction_60hz = flag;
+    }
+    if (extractJsonNumber(json, "prediction_60hz_horizon", num)) {
+        s.prediction_60hz_horizon = static_cast<int32_t>(num);
+    }
+    if (extractJsonNumber(json, "prediction_60hz_strength", num)) {
+        s.prediction_60hz_strength = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "prediction_60hz_limit", num)) {
+        s.prediction_60hz_limit = static_cast<float>(num);
     }
 
     return SettingsManager::clampSettings(s);
