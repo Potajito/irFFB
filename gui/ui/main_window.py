@@ -265,6 +265,79 @@ QTabBar::tab:hover:!selected {
     background-color: #202630;
     color: #e2e8f0;
 }
+
+QToolTip {
+    background-color: #1a1f27;
+    color: #e2e8f0;
+    border: 1px solid #38bdf8;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
+}
+
+QScrollBar:vertical {
+    border: none;
+    background: #0f1318;
+    width: 10px;
+    margin: 0px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:vertical {
+    background: #28303d;
+    min-height: 24px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #38bdf8;
+}
+
+QScrollBar::handle:vertical:pressed {
+    background: #0ea5e9;
+}
+
+QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical {
+    border: none;
+    background: none;
+    height: 0px;
+}
+
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+}
+
+QScrollBar:horizontal {
+    border: none;
+    background: #0f1318;
+    height: 10px;
+    margin: 0px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:horizontal {
+    background: #28303d;
+    min-width: 24px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: #38bdf8;
+}
+
+QScrollBar::handle:horizontal:pressed {
+    background: #0ea5e9;
+}
+
+QScrollBar::sub-line:horizontal, QScrollBar::add-line:horizontal {
+    border: none;
+    background: none;
+    width: 0px;
+}
+
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: none;
+}
 """
 
 
@@ -631,11 +704,16 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(14, 10, 14, 10)
         outer.setSpacing(8)
 
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(18)
-
+        mode_header = QHBoxLayout()
         mode_label = QLabel("Filter Mode", card)
         mode_label.setObjectName("sectionTitle")
+        mode_header.addWidget(mode_label)
+        mode_header.addStretch(1)
+
+        mode_grid = QGridLayout()
+        mode_grid.setContentsMargins(0, 2, 0, 2)
+        mode_grid.setHorizontalSpacing(18)
+        mode_grid.setVerticalSpacing(6)
 
         self._mode_720 = QRadioButton("Direct Filter 720 Hz (12-tap FIR)", card)
         self._mode_360 = QRadioButton("Direct Filter 360 Hz (6-tap FIR)", card)
@@ -643,18 +721,40 @@ class MainWindow(QMainWindow):
         self._mode_pred_360 = QRadioButton("Predictive 360 Hz (360 Hz NLMS)", card)
         self._mode_720.setChecked(True)
 
+        self._mode_720.setToolTip(
+            "<b>Direct Filter 720 Hz (Recommended)</b><br>"
+            "Intercepts Proton's 60 Hz DirectInput FFB via /dev/uinput and upsamples to 720 Hz with a 12-tap FIR filter.<br>"
+            "• <b>Works 100% without Winecarte or telemetry.</b><br>"
+            "• Optional telemetry adds SOP oversteer, bumps, and understeer cues."
+        )
+        self._mode_360.setToolTip(
+            "<b>Direct Filter 360 Hz</b><br>"
+            "Intercepts Proton's 60 Hz DirectInput FFB via /dev/uinput and upsamples to 360 Hz with a 6-tap FIR filter.<br>"
+            "• <b>Works 100% without Winecarte or telemetry.</b><br>"
+            "• Lower FIR latency than 720 Hz; slightly coarser step interpolation."
+        )
+        self._mode_pred_720.setToolTip(
+            "<b>Predictive 720 Hz (Marvin Mode)</b><br>"
+            "Bypasses DirectInput; reads authentic 360 Hz physics torque from telemetry and extrapolates 11.5–16.7 ms "
+            "ahead using Marvin's NLMS filter, upsampled to 720 Hz via cubic Hermite splines.<br>"
+            "• <b>Requires Winecarte / SimHub telemetry.</b>"
+        )
+        self._mode_pred_360.setToolTip(
+            "<b>Predictive 360 Hz (Marvin Mode)</b><br>"
+            "Direct 360 Hz physics torque feed from telemetry with Marvin's NLMS lead extrapolation.<br>"
+            "• <b>Requires Winecarte / SimHub telemetry.</b>"
+        )
+
         self._mode_group = QButtonGroup(self)
         self._mode_group.addButton(self._mode_720, 720)
         self._mode_group.addButton(self._mode_360, 360)
         self._mode_group.addButton(self._mode_pred_720, 721)
         self._mode_group.addButton(self._mode_pred_360, 361)
 
-        mode_row.addWidget(mode_label)
-        mode_row.addWidget(self._mode_720)
-        mode_row.addWidget(self._mode_360)
-        mode_row.addWidget(self._mode_pred_720)
-        mode_row.addWidget(self._mode_pred_360)
-        mode_row.addStretch(1)
+        mode_grid.addWidget(self._mode_720, 0, 0)
+        mode_grid.addWidget(self._mode_pred_720, 0, 1)
+        mode_grid.addWidget(self._mode_360, 1, 0)
+        mode_grid.addWidget(self._mode_pred_360, 1, 1)
 
         opts_row = QHBoxLayout()
         opts_row.setSpacing(20)
@@ -686,7 +786,8 @@ class MainWindow(QMainWindow):
         tray_opts_row.addWidget(self._start_in_tray_cb)
         tray_opts_row.addStretch(1)
 
-        outer.addLayout(mode_row)
+        outer.addLayout(mode_header)
+        outer.addLayout(mode_grid)
         outer.addLayout(opts_row)
         outer.addLayout(tray_opts_row)
         return card

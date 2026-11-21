@@ -17,8 +17,8 @@ GUI_DIR = Path(__file__).resolve().parents[1]
 if str(GUI_DIR) not in sys.path:
     sys.path.insert(0, str(GUI_DIR))
 
-from PySide6.QtCore import QCoreApplication, QElapsedTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, Qt
+from PySide6.QtWidgets import QApplication, QScrollArea
 
 from ipc_client import IpcClient
 from ui.main_window import MainWindow
@@ -218,6 +218,19 @@ def test_main_window_sync_and_car_switch(qapp: QApplication) -> None:
     client.settingsReceived.emit({"car": "dallara_p217", "mode": 720, "max_force": 65})
     assert win._car_label.text() == "dallara_p217"
     assert win._sliders["max_force"].value() == 65
+
+    # Verify filter mode tooltips and non-truncating layout
+    assert "without Winecarte" in win._mode_720.toolTip()
+    assert "Direct Filter 360" in win._mode_360.toolTip()
+    assert "Marvin Mode" in win._mode_pred_720.toolTip()
+    assert "Marvin Mode" in win._mode_pred_360.toolTip()
+
+    # Verify tab scroll areas have clean scroll styling and horizontal scrollbar disabled
+    for tab in (win._dynamics_tab, win._predictor_tab, win._calibration_tab):
+        scroll = tab.findChild(QScrollArea)
+        assert scroll is not None
+        assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert "QScrollArea { background: transparent; border: none; }" in scroll.styleSheet()
 
 
 def test_main_window_winehub_warning_and_dismiss(qapp: QApplication, tmp_path: Path) -> None:

@@ -2,10 +2,35 @@
 
 Native Linux port of **irFFB** for iRacing running under **Proton / Wine**.
 
-- **Direct Filter Mode (720 Hz / 360 Hz):** Intercepts iRacing's 60 Hz DirectInput FFB via a virtual `/dev/uinput` steering wheel (`irFFB Virtual Wheel`), upsamples it with a 12-tap (720 Hz) or 6-tap (360 Hz) FIR filter, injects Seat-of-Pants (SOP), understeer, damping, and suspension bump (`use360`) cues from [Winecarte](https://github.com/) (`/dev/shm/irsdk_mirror`), and outputs directly to your physical wheel over Linux kernel `evdev`.
+- **Direct Filter Mode (720 Hz / 360 Hz):** Intercepts iRacing's 60 Hz DirectInput FFB via a virtual `/dev/uinput` steering wheel (`irFFB Virtual Wheel`), upsamples it with a 12-tap (720 Hz) or 6-tap (360 Hz) FIR filter, and outputs directly to your physical wheel over Linux kernel `evdev`. Works 100% natively without Winecarte or telemetry; optionally injects Seat-of-Pants (SOP), understeer, and suspension bump (`use360`) cues when [Winecarte](https://github.com/) (`/dev/shm/irsdk_mirror`) is active.
+- **Predictive Mode (720 Hz / 360 Hz - Marvin Mode):** Bypasses DirectInput completely; ingests authentic 360 Hz steering physics torque from telemetry and predicts 11.5–16.7 ms forward using an NLMS adaptive filter to eliminate telemetry lag.
 - **Decoupled Architecture:**
   - `irffbd`: Real-time C++20 daemon running the 720 Hz loop (`CLOCK_MONOTONIC`, lock-free IPC/telemetry).
   - `irffb-gui`: PySide6 (Qt 6) desktop UI communicating over `/tmp/irffb.sock`, with a built-in **System Setup...** dialog for reversible udev, systemd, and Proton configuration.
+
+---
+
+## How Direct Filter 720 Hz Works (Without Winecarte)
+
+Sim racers often ask: *How does Direct Filter 720 Hz feel so responsive even without Winecarte or SimHub running?*
+
+1. **Kernel-Level DirectInput Interception (Zero Delay):**
+   - When using Proton device hiding (`irffb-proton`), your physical wheel is hidden from Proton, so iRacing discovers and binds exclusively to the **`irFFB Virtual Wheel`** created by `irffbd` via Linux kernel `/dev/uinput`.
+   - When iRacing generates its standard 60 Hz DirectInput force feedback commands, Proton writes them directly to `/dev/uinput`. The Linux kernel routes these `EV_FF` / `FF_CONSTANT` events immediately to `irffbd` with **zero latency**.
+
+2. **12-Tap FIR Upsampling to 720 Hz (1,380 µs Cadence):**
+   - `irffbd` runs an internal real-time loop at 720 Hz (`CLOCK_MONOTONIC` sleep-spin).
+   - An internal 12-tap FIR filter continuously smooths and upsamples the incoming 60 Hz stepped forces into an ultra-smooth 720 Hz torque curve without introducing noticeable phase lag.
+   - The smoothed torque is streamed straight to your physical wheel using Linux kernel `evdev` (`ioctl(EVIOCSFF)`).
+
+3. **What is Telemetry (Winecarte / SimHub) Actually Used For?**
+   - **Direct Filter 720 Hz does NOT need Winecarte for core FFB.** Steering rack resistance, linear torque response, Min Force, Max Force, and 720 Hz FIR smoothing work completely standalone out of the box.
+   - Telemetry (`/dev/shm/irsdk_mirror` via Winecarte or SimHub) is **only** needed if you want supplementary physics cues:
+     - **Seat-of-Pants (SOP):** Oversteer counter-steering yaw acceleration cues.
+     - **Suspension Bumps (`use360`):** Curb and asphalt textures derived from 360 Hz suspension deflection telemetry.
+     - **Understeer:** Front tire slip angle grip loss attenuation.
+     - **Predictive Mode:** Full 360 Hz telemetry-driven FFB with Marvin NLMS lead compensation.
+   - When Winecarte is not running, `irffbd` gracefully skips telemetry augmentation and continues outputting pure, low-latency 720 Hz Direct Filter FFB.
 
 ---
 
@@ -99,7 +124,8 @@ systemctl --user daemon-reload
 ```
 
 ### 3. Optional: Winehub Telemetry Bridge (`winehub.service`)
-If you race **without** SimHub running (SimHub via `linux-simracing-utils` already starts `winehub` automatically while open), run `winehub` as a user service so iRacing telemetry mirrors into `/dev/shm/irsdk_mirror` for Seat-of-Pants oversteer, bumps, and understeer cues:
+*(Note: Direct Filter 720 Hz works 100% without Winecarte or winehub. This is only needed for SOP/bumps/understeer cues or Predictive Mode).*
+If you race **without** SimHub running (SimHub via `linux-simracing-utils` already starts `winehub` automatically while open), run `winehub` as a user service so iRacing telemetry mirrors into `/dev/shm/irsdk_mirror`:
 ```bash
 mkdir -p ~/.config/systemd/user
 cp systemd/winehub.service ~/.config/systemd/user/winehub.service

@@ -102,12 +102,14 @@ class CalibrationTab(QWidget):
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         container = QWidget()
         container.setObjectName("tabContainer")
+        container.setStyleSheet("QWidget#tabContainer { background: transparent; }")
         root = QVBoxLayout(container)
-        root.setContentsMargins(4, 4, 4, 4)
+        root.setContentsMargins(4, 4, 10, 4)
         root.setSpacing(12)
 
         root.addWidget(self._build_profile_card())

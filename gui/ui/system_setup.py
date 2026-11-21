@@ -114,15 +114,15 @@ class IracingGuideDialog(QDialog):
 </tr>
 </table>
 
-<h3 style="color: #4ade80; margin-top: 16px;">2. How irFFB Direct Filter Mode Works</h3>
+<h3 style="color: #4ade80; margin-top: 16px;">2. How irFFB Direct Filter Mode Works (Zero-Telemetry Kernel Pipeline)</h3>
 <p>
-  • <b>Hardware Isolation:</b> Your physical wheel is hidden from Proton so iRacing communicates strictly with the <i>irFFB Virtual Wheel</i>.
+  • <b>Kernel-Level DirectInput Interception (Works 100% Without Winecarte):</b> When running in Direct Filter mode, irFFB intercepts iRacing's native 60 Hz DirectInput steering rack force commands directly through the Linux kernel (<code>/dev/uinput</code>) with <b>zero latency</b>. It does <b>NOT</b> require Winecarte, SimHub, or any telemetry bridge for core force feedback, linear scaling, min force, or max force.
 </p>
 <p>
-  • <b>720 Hz Upsampling:</b> The 60 Hz DirectInput force curve from iRacing is upsampled to <b>720 Hz</b> (1,380 µs cadence) via a 12-tap FIR filter, eliminating 60 Hz stepping notchiness.
+  • <b>12-Tap FIR Upsampling (720 Hz):</b> The incoming 60 Hz rack force stream is smoothly upsampled to <b>720 Hz</b> (1,380 µs cadence) via an internal 12-tap FIR filter running directly in <code>irffbd</code>, outputting straight to your physical wheel over Linux <code>evdev</code> (<code>ioctl(EVIOCSFF)</code>).
 </p>
 <p>
-  • <b>Telemetry Injection:</b> Live 60 Hz / 360 Hz telemetry from Winecarte injects Seat-of-Pants oversteer yaw acceleration cues, understeer grip attenuation, and high-frequency suspension bump textures.
+  • <b>Optional Telemetry Augmentation (Winecarte / SimHub):</b> Telemetry mirrored to <code>/dev/shm/irsdk_mirror</code> is only used to augment the force curve with extra physical cues: Seat-of-Pants (SOP) oversteer yaw acceleration, suspension bump textures (<code>use360</code>), and understeer grip attenuation. If telemetry is not active, Direct Filter mode continues delivering ultra-responsive, silky-smooth 720 Hz steering rack FFB without interruption.
 </p>
 
 <h3 style="color: #4ade80; margin-top: 16px;">3. Tuning Sliders in irFFB (Wheel-Dependent Ballpark Values)</h3>
@@ -252,10 +252,15 @@ class SystemSetupDialog(QDialog):
         intro = QLabel(
             "Configure non-root /dev/uinput access, background daemon autostart, "
             "Proton physical wheel hiding, and recommended in-game iRacing settings. "
-            "Every system configuration change is reversible.",
+            "Every system configuration change is reversible.<br><br>"
+            "<b>Note:</b> <i>Direct Filter 720 Hz works 100% without Winecarte or telemetry.</i> "
+            "iRacing's 60 Hz DirectInput forces are intercepted via <code>/dev/uinput</code> and upsampled to "
+            "720 Hz natively in the daemon. Winecarte/winehub is only required if you want supplementary "
+            "telemetry effects (Seat-of-Pants, bumps, understeer) or Marvin Predictive Mode.",
             self,
         )
         intro.setObjectName("mutedLabel")
+        intro.setTextFormat(Qt.TextFormat.RichText)
         intro.setWordWrap(True)
         scroll_layout.addWidget(intro)
 
@@ -391,12 +396,15 @@ class SystemSetupDialog(QDialog):
         layout.addLayout(header)
 
         desc = QLabel(
-            "<b>Why it is needed:</b> iRacing (under Proton) writes live telemetry into Windows named shared memory. "
-            "Native Linux apps cannot access Windows memory inside Proton directly.<br>"
-            "<b>winehub</b> mirrors iRacing telemetry to <code>/dev/shm/irsdk_mirror</code> so irFFB can inject "
-            "Seat-of-Pants (SOP) oversteer cues, suspension bump textures (use360), and understeer grip falloff.<br>"
+            "<b>Direct Filter 720 Hz works completely without Winecarte:</b> Baseline steering rack forces, "
+            "linear torque scaling, and 720 Hz FIR upsampling are intercepted directly from Proton "
+            "via /dev/uinput at the Linux kernel level with zero delay.<br><br>"
+            "<b>Why Winecarte / winehub is used:</b> iRacing (under Proton) writes live telemetry into Windows "
+            "named shared memory. <b>winehub</b> mirrors iRacing telemetry to <code>/dev/shm/irsdk_mirror</code> "
+            "so irFFB can inject Seat-of-Pants (SOP) oversteer cues, suspension bump textures (use360), "
+            "understeer grip falloff, or drive Marvin Predictive Mode.<br>"
             "<i>Note: If you launch SimHub via linux-simracing-utils, SimHub already runs winehub while open. "
-            "This background service is only required if you race without SimHub running.</i>",
+            "This background service is only required if you want telemetry cues while racing without SimHub running.</i>",
             card,
         )
         desc.setObjectName("mutedLabel")
