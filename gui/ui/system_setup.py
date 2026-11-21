@@ -89,8 +89,8 @@ class IracingGuideDialog(QDialog):
 </tr>
 <tr>
   <td><b>Strength / Max Force</b></td>
-  <td style="color: #4ade80; font-weight: bold;">2.5× reduction<br>(Belt: 10–20 Nm | DD: 20–50 Nm)</td>
-  <td>Click "Strength" text to toggle "Max Force". Target ~2.5× your physical Wheel Force (2.5× reduction) for clean headroom without clipping.</td>
+  <td style="color: #4ade80; font-weight: bold;">Belt: 10–20 Nm | DD: 20–50 Nm</td>
+  <td>Click "Strength" text to toggle "Max Force". Gives headroom so iRacing rack forces don't clip early.</td>
 </tr>
 <tr>
   <td><b>Intensity</b></td>
@@ -128,8 +128,8 @@ class IracingGuideDialog(QDialog):
 <h3 style="color: #4ade80; margin-top: 16px;">3. Tuning Sliders in irFFB (Wheel-Dependent Ballpark Values)</h3>
 <p>
   • <b>Max Force:</b> Your primary overall strength control. <i>Lower number = heavier force; higher number = lighter force</i>.<br>
-  &nbsp;&nbsp;– <b>Belt-driven wheels:</b> ~10–20 Nm (~2.5× reduction; keeps rack forces lively within motor capacity)<br>
-  &nbsp;&nbsp;– <b>Direct Drive wheels:</b> ~20–50 Nm (~2.5× reduction; allows massive dynamic range without clipping). Tune per car.
+  &nbsp;&nbsp;– <b>Belt-driven wheels:</b> ~30–45 Nm (keeps rack forces lively within motor capacity)<br>
+  &nbsp;&nbsp;– <b>Direct Drive wheels:</b> ~45–65+ Nm (allows massive dynamic range without clipping). Tune per car.
 </p>
 <p>
   • <b>Min Force:</b> Boosts small forces around center to overcome motor/belt mechanical friction and deadzone.<br>
@@ -165,8 +165,8 @@ class IracingGuideDialog(QDialog):
 </tr>
 <tr>
   <td><b>irFFB Max Force</b></td>
-  <td>10–20 Nm (2.5× reduction)</td>
-  <td>20–50 Nm (2.5× reduction)</td>
+  <td>30–45 Nm</td>
+  <td>45–65+ Nm</td>
 </tr>
 <tr>
   <td><b>irFFB Min Force</b></td>
@@ -560,7 +560,7 @@ class SystemSetupDialog(QDialog):
             ("Enable Force Feedback", "Checked [✓]", "Required: iRacing sends 60 Hz rack forces to irFFB Virtual Wheel"),
             ("Linear Mode", "Checked [✓]", "Required: Output genuine 1:1 linear steering rack physics"),
             ("Wheel Force (Nm)", "Belt: 4–8 Nm | DD: 8–25 Nm", "Set to your physical wheel's peak motor torque (prevents auto-scaler distortion)"),
-            ("Strength / Max Force", "2.5× reduction (Belt: 10–20 Nm | DD: 20–50 Nm)", "Click 'Strength' to toggle 'Max Force'. Sets ~2.5× Wheel Force (2.5× reduction) headroom"),
+            ("Strength / Max Force", "Belt: 35–45 Nm | DD: 45–65 Nm", "Click 'Strength' to toggle 'Max Force'. Sets headroom before iRacing clips"),
             ("Intensity", "Disabled", "Only active in non-linear mode; automatically ignored with Linear Mode checked"),
             ("Smoothing", "0% (Disabled)", "irFFB's 720 Hz FIR filter handles smoothing; in-game smoothing causes lag"),
             ("Damping", "0% (Disabled)", "Disable in-game; use irFFB Damping slider (Belt: 0–5%, DD: 5–15%)"),
