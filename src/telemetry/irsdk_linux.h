@@ -35,6 +35,7 @@ public:
     int varNameToOffset(const char* name) const;
 
     bool parseCarPath(std::string& out_car) const;
+    bool parseCarScreenName(std::string& out_name) const;
     bool parseCarRedline(float& out_redline) const;
 
     int32_t lastTickCount() const { return last_tick_count_; }

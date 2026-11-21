@@ -139,6 +139,9 @@ void FfbEngine::processPacketRealtime(int32_t raw_force_di,
             }
         }
 
+        const float dt_s = (step_ns == kStepNs720) ? (1.0f / 720.0f) : (1.0f / 360.0f);
+        effects_.stepProtection(dt_s, settings);
+
         float damping_di = 0.0f;
         if (get_wheel_x) {
             const int32_t wheel_x = get_wheel_x();

@@ -393,7 +393,7 @@ std::string IpcServer::serializeTelemetry(const IpcTelemetryState& state)
 
 std::string IpcServer::serializeSettings(std::string_view car, const DspSettings& s)
 {
-    char buf[1024];
+    char buf[2048];
     const std::string car_esc = jsonEscape(car);
     std::snprintf(
         buf,
@@ -401,7 +401,12 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         "{\"type\":\"settings\",\"car\":\"%s\",\"mode\":%d,\"max_force\":%d,\"min_force\":%d,"
         "\"bumps\":%.2f,\"damping\":%.2f,\"sop\":%.2f,\"sop_offset\":%.2f,"
         "\"understeer\":%.2f,\"understeer_offset\":%.2f,"
-        "\"use_360\":%s,\"reduce_when_parked\":%s}\n",
+        "\"use_360\":%s,\"reduce_when_parked\":%s,"
+        "\"soft_limiter_enabled\":%s,\"soft_limiter_threshold\":%.2f,\"soft_limiter_knee\":%.2f,\"soft_limiter_ratio\":%.2f,"
+        "\"crash_protection_enabled\":%s,\"crash_long_g\":%.2f,\"crash_lat_g\":%.2f,"
+        "\"crash_duration\":%.2f,\"crash_recovery\":%.2f,\"crash_reduction\":%.2f,"
+        "\"curb_protection_enabled\":%s,\"curb_shock_vel\":%.2f,\"curb_duration\":%.2f,"
+        "\"curb_recovery\":%.2f,\"curb_reduction\":%.2f}\n",
         car_esc.c_str(),
         (s.mode == FfbMode::DirectFilter360) ? 360 : 720,
         s.max_force,
@@ -413,7 +418,22 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         static_cast<double>(s.understeer),
         static_cast<double>(s.understeer_offset),
         s.use_360 ? "true" : "false",
-        s.reduce_when_parked ? "true" : "false");
+        s.reduce_when_parked ? "true" : "false",
+        s.soft_limiter_enabled ? "true" : "false",
+        static_cast<double>(s.soft_limiter_threshold),
+        static_cast<double>(s.soft_limiter_knee),
+        static_cast<double>(s.soft_limiter_ratio),
+        s.crash_protection_enabled ? "true" : "false",
+        static_cast<double>(s.crash_long_g),
+        static_cast<double>(s.crash_lat_g),
+        static_cast<double>(s.crash_duration),
+        static_cast<double>(s.crash_recovery),
+        static_cast<double>(s.crash_reduction),
+        s.curb_protection_enabled ? "true" : "false",
+        static_cast<double>(s.curb_shock_vel),
+        static_cast<double>(s.curb_duration),
+        static_cast<double>(s.curb_recovery),
+        static_cast<double>(s.curb_reduction));
     return std::string(buf);
 }
 
@@ -545,6 +565,51 @@ DspSettings IpcServer::applySettingsPatch(const DspSettings& base, std::string_v
     }
     if (extractJsonBool(json, "reduce_when_parked", flag)) {
         s.reduce_when_parked = flag;
+    }
+    if (extractJsonBool(json, "soft_limiter_enabled", flag)) {
+        s.soft_limiter_enabled = flag;
+    }
+    if (extractJsonNumber(json, "soft_limiter_threshold", num)) {
+        s.soft_limiter_threshold = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "soft_limiter_knee", num)) {
+        s.soft_limiter_knee = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "soft_limiter_ratio", num)) {
+        s.soft_limiter_ratio = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "crash_protection_enabled", flag)) {
+        s.crash_protection_enabled = flag;
+    }
+    if (extractJsonNumber(json, "crash_long_g", num)) {
+        s.crash_long_g = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "crash_lat_g", num)) {
+        s.crash_lat_g = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "crash_duration", num)) {
+        s.crash_duration = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "crash_recovery", num)) {
+        s.crash_recovery = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "crash_reduction", num)) {
+        s.crash_reduction = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "curb_protection_enabled", flag)) {
+        s.curb_protection_enabled = flag;
+    }
+    if (extractJsonNumber(json, "curb_shock_vel", num)) {
+        s.curb_shock_vel = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "curb_duration", num)) {
+        s.curb_duration = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "curb_recovery", num)) {
+        s.curb_recovery = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "curb_reduction", num)) {
+        s.curb_reduction = static_cast<float>(num);
     }
 
     return SettingsManager::clampSettings(s);

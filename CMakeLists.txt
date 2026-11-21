@@ -41,6 +41,7 @@ target_include_directories(irffb_device PUBLIC
 add_library(irffb_dsp STATIC
     src/dsp/effects.cpp
     src/dsp/ffb_engine.cpp
+    src/dsp/car_profiles.cpp
 )
 target_include_directories(irffb_dsp PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -119,6 +120,9 @@ install(FILES systemd/irffbd.service
 )
 install(FILES udev/99-irffb-uinput.rules
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/udev/rules.d
+)
+install(FILES data/car_calibrations.bin
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/irffb
 )
 
 enable_testing()

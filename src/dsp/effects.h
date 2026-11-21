@@ -2,7 +2,9 @@
 
 #include "dsp/car_profiles.h"
 #include "dsp/fir_filters.h"
+#include "dsp/mathz.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -41,6 +43,26 @@ struct DspSettings
     bool use_360 = true;             // Use 360 Hz sub-ticks for bumps
     bool reduce_when_parked = true;  // Quarter force when speed <= 2 m/s
 
+    // Step 1.1: Sine-Eased Soft-Knee Compressor (MathZ.Compression)
+    bool soft_limiter_enabled = true;
+    float soft_limiter_threshold = 0.85f; // Threshold fraction of kIrMax [0.5..1.0]
+    float soft_limiter_knee = 0.20f;      // Knee width fraction of kIrMax [0.0..0.5]
+    float soft_limiter_ratio = 4.0f;     // Compression ratio N:1 [1.0..20.0]
+
+    // Step 1.2: Crash & Curb Protection
+    bool crash_protection_enabled = true;
+    float crash_long_g = 8.0f;          // Longitudinal G trigger threshold
+    float crash_lat_g = 6.0f;           // Lateral G trigger threshold
+    float crash_duration = 0.5f;        // Seconds to hold full attenuation
+    float crash_recovery = 0.5f;        // Seconds to ramp linearly back to 1.0
+    float crash_reduction = 0.80f;      // Attenuation fraction [0.0..1.0] (0.8 = 80% cut)
+
+    bool curb_protection_enabled = true;
+    float curb_shock_vel = 0.5f;        // Peak shock velocity trigger threshold (m/s)
+    float curb_duration = 0.1f;         // Seconds to hold full attenuation
+    float curb_recovery = 0.2f;         // Seconds to ramp linearly back to 1.0
+    float curb_reduction = 0.75f;       // Attenuation fraction [0.0..1.0] (0.75 = 75% cut)
+
     float scaleFactor() const noexcept;
     int32_t minForceDi() const noexcept;
     float bumpsFactor() const noexcept;
@@ -55,6 +77,7 @@ struct TelemetryFrame
     float v_y = 0.0f;        // m/s
     float yaw_rate = 0.0f;   // rad/s
     float lat_accel = 0.0f;  // m/s^2
+    float long_accel = 0.0f; // m/s^2
     float steer = 0.0f;      // rad
     float steer_max = 0.0f;  // rad
     float sw_torque = 0.0f;  // Nm
@@ -66,6 +89,11 @@ struct TelemetryFrame
 
     bool has_cf_st = false;
     std::array<float, kDirectInterpSamples> cf_shock_defl_st{};
+
+    bool has_shock_vel = false;
+    std::array<float, kDirectInterpSamples> lf_shock_vel_st{};
+    std::array<float, kDirectInterpSamples> rf_shock_vel_st{};
+    float max_shock_velocity = 0.0f; // m/s
 };
 
 class EffectsProcessor
@@ -76,10 +104,14 @@ public:
     void reset();
 
     // Processes a 60 Hz telemetry tick: computes SOP, understeer, suspension bumps,
-    // yaw FIR state, and steering stop proximity.
+    // yaw FIR state, protection triggers, and steering stop proximity.
     void processTelemetry(const TelemetryFrame& frame,
                           const DspSettings& settings,
-                          const UndersteerCoefs* us_coefs);
+                          const UndersteerCoefs* us_coefs,
+                          const EmpiricalCalibrationProfile* empirical_profile = nullptr);
+
+    // Advances protection timers (called at 720 Hz / 360 Hz sample cadence).
+    void stepProtection(float delta_s, const DspSettings& settings) noexcept;
 
     // Computes dynamic wheel velocity damping in DI units [-10000, 10000] scale.
     // wheel_x should be normalized to 16-bit signed range [-32768, 32767].
@@ -87,7 +119,8 @@ public:
                          uint64_t timestamp_ns,
                          const DspSettings& settings);
 
-    // Applies IR_MAX clamping, parked reduction, min_force deadzone boost,
+    // Applies protection attenuation, soft-knee compression (MathZ.Compression),
+    // IR_MAX clamping, parked reduction, min_force deadzone boost,
     // adds damping, and clamps final output to [-kDiMax, kDiMax].
     int32_t finalizeForce(int32_t mag_di,
                           float damping_di,
@@ -102,6 +135,19 @@ public:
     bool isStopped() const noexcept { return stopped_; }
     bool isNearStops() const noexcept { return near_stops_; }
 
+    // Protection telemetry & metrics
+    bool isCrashActive() const noexcept { return crash_active_; }
+    bool isCurbActive() const noexcept { return curb_active_; }
+    float protectionScale() const noexcept { return protection_scale_; }
+    float crashScale() const noexcept { return crash_scale_; }
+    float curbScale() const noexcept { return curb_scale_; }
+
+    // Diagnostics for empirical understeer
+    float lastNormalizedYawRate() const noexcept { return last_yaw_rate_norm_; }
+    float lastExpectedYawRate() const noexcept { return last_expected_yaw_rate_; }
+    float lastDeltaYawRate() const noexcept { return last_delta_yaw_rate_; }
+    float lastUndersteerEffect() const noexcept { return last_understeer_effect_; }
+
 private:
     float lf_shock_defl_last_ = kShockDeflSentinel;
     float rf_shock_defl_last_ = kShockDeflSentinel;
@@ -115,6 +161,25 @@ private:
     bool stopped_ = true;
     bool near_stops_ = false;
     float half_steer_max_ = 0.0f;
+
+    // Protection state (Crash & Curb)
+    float crash_timer_s_ = 0.0f;
+    float crash_recovery_s_ = 0.0f;
+    float crash_scale_ = 1.0f;
+    bool crash_active_ = false;
+
+    float curb_timer_s_ = 0.0f;
+    float curb_recovery_s_ = 0.0f;
+    float curb_scale_ = 1.0f;
+    bool curb_active_ = false;
+
+    float protection_scale_ = 1.0f;
+
+    // Empirical understeer metrics
+    float last_yaw_rate_norm_ = 0.0f;
+    float last_expected_yaw_rate_ = 0.0f;
+    float last_delta_yaw_rate_ = 0.0f;
+    float last_understeer_effect_ = 0.0f;
 
     // Damping state
     std::array<float, kDirectInterpSamples> vel_{};

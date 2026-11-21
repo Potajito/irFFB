@@ -222,6 +222,33 @@ bool IrsdkMirror::parseCarPath(std::string& out_car) const
     return true;
 }
 
+bool IrsdkMirror::parseCarScreenName(std::string& out_name) const
+{
+    const char* yaml = getSessionInfoStr();
+    if (!yaml) {
+        return false;
+    }
+
+    const char* ptr = nullptr;
+    int len = 0;
+    if (!parseYaml(yaml, "DriverInfo:DriverCarIdx:", &ptr, &len) || len <= 0 || len >= 64) {
+        return false;
+    }
+
+    char idx_buf[64]{};
+    std::memcpy(idx_buf, ptr, static_cast<size_t>(len));
+    const int car_idx = std::atoi(idx_buf);
+
+    char name_buf[128]{};
+    std::snprintf(name_buf, sizeof(name_buf), "DriverInfo:Drivers:CarIdx:{%d}CarScreenName:", car_idx);
+    if (!parseYaml(yaml, name_buf, &ptr, &len) || len <= 0) {
+        return false;
+    }
+
+    out_name.assign(ptr, static_cast<size_t>(len));
+    return true;
+}
+
 bool IrsdkMirror::parseCarRedline(float& out_redline) const
 {
     const char* yaml = getSessionInfoStr();

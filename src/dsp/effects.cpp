@@ -1,4 +1,5 @@
 #include "dsp/effects.h"
+#include "dsp/mathz.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +48,23 @@ void EffectsProcessor::reset()
     near_stops_ = false;
     half_steer_max_ = 0.0f;
 
+    crash_timer_s_ = 0.0f;
+    crash_recovery_s_ = 0.0f;
+    crash_scale_ = 1.0f;
+    crash_active_ = false;
+
+    curb_timer_s_ = 0.0f;
+    curb_recovery_s_ = 0.0f;
+    curb_scale_ = 1.0f;
+    curb_active_ = false;
+
+    protection_scale_ = 1.0f;
+
+    last_yaw_rate_norm_ = 0.0f;
+    last_expected_yaw_rate_ = 0.0f;
+    last_delta_yaw_rate_ = 0.0f;
+    last_understeer_effect_ = 0.0f;
+
     vel_.fill(0.0f);
     fd_.fill(0.0f);
     vel_idx_ = 0;
@@ -55,11 +73,94 @@ void EffectsProcessor::reset()
     last_damping_ns_ = 0;
 }
 
+void EffectsProcessor::stepProtection(float delta_s, const DspSettings& settings) noexcept
+{
+    // 1. Crash protection attenuation
+    if (crash_timer_s_ > 0.0f && settings.crash_protection_enabled) {
+        crash_timer_s_ -= delta_s;
+        if (crash_timer_s_ <= 0.0f) {
+            crash_timer_s_ = 0.0f;
+            crash_scale_ = 1.0f;
+            crash_active_ = false;
+        } else if (crash_recovery_s_ > 0.0f && crash_timer_s_ <= crash_recovery_s_) {
+            // Linear recovery ramp back to 1.0
+            crash_scale_ = 1.0f - settings.crash_reduction * (crash_timer_s_ / crash_recovery_s_);
+            crash_active_ = true;
+        } else {
+            // Full attenuation during hold duration
+            crash_scale_ = 1.0f - settings.crash_reduction;
+            crash_active_ = true;
+        }
+    } else {
+        crash_timer_s_ = 0.0f;
+        crash_scale_ = 1.0f;
+        crash_active_ = false;
+    }
+
+    // 2. Curb protection attenuation
+    if (curb_timer_s_ > 0.0f && settings.curb_protection_enabled) {
+        curb_timer_s_ -= delta_s;
+        if (curb_timer_s_ <= 0.0f) {
+            curb_timer_s_ = 0.0f;
+            curb_scale_ = 1.0f;
+            curb_active_ = false;
+        } else if (curb_recovery_s_ > 0.0f && curb_timer_s_ <= curb_recovery_s_) {
+            // Linear recovery ramp back to 1.0
+            curb_scale_ = 1.0f - settings.curb_reduction * (curb_timer_s_ / curb_recovery_s_);
+            curb_active_ = true;
+        } else {
+            // Full attenuation during hold duration
+            curb_scale_ = 1.0f - settings.curb_reduction;
+            curb_active_ = true;
+        }
+    } else {
+        curb_timer_s_ = 0.0f;
+        curb_scale_ = 1.0f;
+        curb_active_ = false;
+    }
+
+    protection_scale_ = std::clamp(crash_scale_ * curb_scale_, 0.0f, 1.0f);
+}
+
 void EffectsProcessor::processTelemetry(const TelemetryFrame& frame,
                                         const DspSettings& settings,
-                                        const UndersteerCoefs* us_coefs)
+                                        const UndersteerCoefs* us_coefs,
+                                        const EmpiricalCalibrationProfile* empirical_profile)
 {
     float yaw = 0.0f;
+
+    // Protection trigger checks (latched on incoming 60 Hz frame)
+    if (frame.is_on_track) {
+        const float long_g = std::abs(frame.long_accel) * mathz::kOneOverG;
+        const float lat_g = std::abs(frame.lat_accel) * mathz::kOneOverG;
+
+        if (settings.crash_protection_enabled && settings.crash_reduction > 0.0f &&
+            (long_g >= settings.crash_long_g || lat_g >= settings.crash_lat_g)) {
+            crash_timer_s_ = settings.crash_duration + settings.crash_recovery;
+            crash_recovery_s_ = settings.crash_recovery;
+            crash_active_ = true;
+        }
+
+        float max_shock_vel = frame.max_shock_velocity;
+        if (!frame.has_shock_vel && frame.has_lf_rf_st && lf_shock_defl_last_ != kShockDeflSentinel) {
+            float lf_p = lf_shock_defl_last_;
+            float rf_p = rf_shock_defl_last_;
+            for (size_t i = 0; i < kDirectInterpSamples; ++i) {
+                const float lf_vel = std::abs(frame.lf_shock_defl_st[i] - lf_p) * 360.0f;
+                const float rf_vel = std::abs(frame.rf_shock_defl_st[i] - rf_p) * 360.0f;
+                max_shock_vel = std::max({max_shock_vel, lf_vel, rf_vel});
+                lf_p = frame.lf_shock_defl_st[i];
+                rf_p = frame.rf_shock_defl_st[i];
+            }
+        }
+
+        if (settings.curb_protection_enabled && settings.curb_reduction > 0.0f &&
+            settings.curb_shock_vel > 0.0f && max_shock_vel >= settings.curb_shock_vel) {
+            curb_timer_s_ = settings.curb_duration + settings.curb_recovery;
+            curb_recovery_s_ = settings.curb_recovery;
+            curb_active_ = true;
+        }
+    }
 
     if (frame.speed > 2.0f) {
         const float bumps_factor = settings.bumpsFactor();
@@ -92,17 +193,79 @@ void EffectsProcessor::processTelemetry(const TelemetryFrame& frame,
                 }
             }
 
-            if (us_coefs != nullptr && usteer_factor > 0.0f) {
-                const float req_steer = std::abs(
-                    (frame.yaw_rate * us_coefs->yaw_rate_mult) / frame.speed +
-                    frame.lat_accel / us_coefs->lat_accel_div
-                );
-                const float u_steer = std::min(
-                    std::abs(frame.steer) - req_steer - kUsteerMinOffset - usteer_offset,
-                    1.0f
-                );
-                if (u_steer > 0.0f) {
-                    yaw -= u_steer * usteer_factor * kUsteerMultiplier * frame.sw_torque;
+            // Step 1.3: Empirical Yaw-Rate Understeer
+            if (usteer_factor > 0.0f) {
+                const float speed_kph = std::max(frame.speed * mathz::kMpSToKpH, 1.0f);
+                const float yaw_rate_norm = (std::abs(frame.yaw_rate) * mathz::kRadToDeg) / speed_kph;
+                const float steer_deg = frame.steer * mathz::kRadToDeg;
+
+                last_yaw_rate_norm_ = yaw_rate_norm;
+
+                if (empirical_profile != nullptr) {
+                    const float expected_yaw = empirical_profile->getExpectedYawRate(steer_deg);
+                    const float delta_yaw_rate = yaw_rate_norm - expected_yaw;
+
+                    last_expected_yaw_rate_ = expected_yaw;
+                    last_delta_yaw_rate_ = delta_yaw_rate;
+
+                    // Negative deviation from expected yaw rate indicates understeer
+                    if (delta_yaw_rate < 0.0f) {
+                        const float abs_dev = std::abs(delta_yaw_rate);
+                        const float min_thresh = 0.05f + usteer_offset * 0.1f;
+                        const float max_thresh = min_thresh + 0.40f;
+
+                        if (abs_dev > min_thresh) {
+                            const float u_steer = mathz::inverseLerp(min_thresh, max_thresh, abs_dev);
+                            const float speed_fade = mathz::smoothstep(1.0f, 20.0f, speed_kph);
+                            const float eff = u_steer * speed_fade;
+                            last_understeer_effect_ = eff;
+                            yaw -= eff * usteer_factor * kUsteerMultiplier * frame.sw_torque;
+                        } else {
+                            last_understeer_effect_ = 0.0f;
+                        }
+                    } else {
+                        last_understeer_effect_ = 0.0f;
+                    }
+                } else if (us_coefs != nullptr) {
+                    // Legacy coefficient fallback
+                    const float req_steer = std::abs(
+                        (frame.yaw_rate * us_coefs->yaw_rate_mult) / frame.speed +
+                        frame.lat_accel / us_coefs->lat_accel_div
+                    );
+                    const float u_steer = std::min(
+                        std::abs(frame.steer) - req_steer - kUsteerMinOffset - usteer_offset,
+                        1.0f
+                    );
+                    if (u_steer > 0.0f) {
+                        last_understeer_effect_ = u_steer;
+                        yaw -= u_steer * usteer_factor * kUsteerMultiplier * frame.sw_torque;
+                    } else {
+                        last_understeer_effect_ = 0.0f;
+                    }
+                } else {
+                    // Kinematic bicycle model fallback for uncalibrated cars
+                    const float expected_yaw = CalibrationDatabase::fallbackExpectedYawRate(steer_deg);
+                    const float delta_yaw_rate = yaw_rate_norm - expected_yaw;
+
+                    last_expected_yaw_rate_ = expected_yaw;
+                    last_delta_yaw_rate_ = delta_yaw_rate;
+
+                    if (delta_yaw_rate < 0.0f) {
+                        const float abs_dev = std::abs(delta_yaw_rate);
+                        const float min_thresh = 0.05f + usteer_offset * 0.1f;
+                        const float max_thresh = min_thresh + 0.40f;
+                        if (abs_dev > min_thresh) {
+                            const float u_steer = mathz::inverseLerp(min_thresh, max_thresh, abs_dev);
+                            const float speed_fade = mathz::smoothstep(1.0f, 20.0f, speed_kph);
+                            const float eff = u_steer * speed_fade;
+                            last_understeer_effect_ = eff;
+                            yaw -= eff * usteer_factor * kUsteerMultiplier * frame.sw_torque;
+                        } else {
+                            last_understeer_effect_ = 0.0f;
+                        }
+                    } else {
+                        last_understeer_effect_ = 0.0f;
+                    }
                 }
             }
         }
@@ -215,6 +378,22 @@ int32_t EffectsProcessor::finalizeForce(int32_t mag_di,
                                         bool& out_clipped) const noexcept
 {
     out_clipped = false;
+
+    // Step 1.2: Apply crash & curb protection attenuation
+    if (protection_scale_ < 1.0f) {
+        mag_di = static_cast<int32_t>(std::round(static_cast<float>(mag_di) * protection_scale_));
+    }
+
+    // Step 1.1: Continuous Soft-Knee Compressor (MathZ.Compression)
+    if (settings.soft_limiter_enabled) {
+        const float threshold = settings.soft_limiter_threshold * static_cast<float>(kIrMax);
+        const float width = settings.soft_limiter_knee * static_cast<float>(kIrMax);
+        const float rate = mathz::ratioToRate(settings.soft_limiter_ratio);
+        const float compressed = mathz::compression(static_cast<float>(mag_di), rate, threshold, width);
+        mag_di = static_cast<int32_t>(std::round(compressed));
+    }
+
+    // Hard ceiling clamping / clipping flag detection
     if (mag_di <= -kIrMax) {
         mag_di = -kIrMax;
         out_clipped = true;

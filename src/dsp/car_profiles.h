@@ -1,7 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace irffb {
 
@@ -12,7 +18,7 @@ struct UndersteerCoefs
     float lat_accel_div;
 };
 
-// Per-car understeer coefficients ported from original irFFB (59 cars).
+// Legacy per-car understeer coefficients ported from original irFFB (59 cars).
 inline constexpr std::array<UndersteerCoefs, 59> kUndersteerCoefs = {{
     { "astonmartin dbr9",          46.0f, 78.0f  },
     { "amvantagegt4",              40.0f, 70.0f  },
@@ -84,5 +90,80 @@ inline const UndersteerCoefs* findUndersteerCoefs(std::string_view car) noexcept
     }
     return nullptr;
 }
+
+// -------------------------------------------------------------------------
+// Empirical Yaw-Rate Calibration Profile & Database (MAIRA Integration)
+// -------------------------------------------------------------------------
+
+struct EmpiricalCalibrationProfile
+{
+    static constexpr int32_t kMinAngleDeg = -540;
+    static constexpr int32_t kMaxAngleDeg = 540;
+    static constexpr size_t kNumPoints = 1081;
+
+    std::string car_name;
+    std::string setup_name;
+    std::string normalized_name; // Lowercase alphanumeric for fuzzy matching
+    std::array<float, kNumPoints> expected_yaw_rates{};
+
+    [[nodiscard]] float getExpectedYawRate(float steer_deg) const noexcept
+    {
+        const float clamped_deg = std::clamp(
+            steer_deg,
+            static_cast<float>(kMinAngleDeg),
+            static_cast<float>(kMaxAngleDeg)
+        );
+        const float angle_idx_f = clamped_deg - static_cast<float>(kMinAngleDeg);
+        const float floor_idx = std::floor(angle_idx_f);
+        const float ceil_idx = std::ceil(angle_idx_f);
+        const size_t i0 = static_cast<size_t>(floor_idx);
+        const size_t i1 = static_cast<size_t>(ceil_idx);
+
+        if (i0 == i1 || i1 >= kNumPoints) {
+            return expected_yaw_rates[std::min(i0, kNumPoints - 1)];
+        }
+
+        const float t = angle_idx_f - floor_idx;
+        return expected_yaw_rates[i0] + t * (expected_yaw_rates[i1] - expected_yaw_rates[i0]);
+    }
+};
+
+class CalibrationDatabase
+{
+public:
+    CalibrationDatabase() = default;
+
+    // Loads compiled binary calibrations (e.g. car_calibrations.bin)
+    bool loadBinary(const std::string& path);
+
+    // Automatically locates and loads calibrations from standard locations:
+    // 1. $IRFFB_CALIBRATIONS_PATH environment variable
+    // 2. ./data/car_calibrations.bin
+    // 3. ~/.config/irffb/car_calibrations.bin
+    // 4. /usr/share/irffb/car_calibrations.bin
+    bool autoLoad();
+
+    // Finds a matching profile using exact or fuzzy/substring match
+    [[nodiscard]] const EmpiricalCalibrationProfile* findProfile(std::string_view car_name) const noexcept;
+
+    // Fallback analytical expected yaw rate (deg/s per kph) when uncalibrated:
+    // Simple Ackermann/bicycle kinematics approximation:
+    // At low speed/slip, normalized yaw rate is ~ 0.006 * |steer_deg| (saturating around 3.5 deg/s per kph)
+    [[nodiscard]] static float fallbackExpectedYawRate(float steer_deg) noexcept
+    {
+        const float abs_deg = std::abs(steer_deg);
+        return std::min(abs_deg * 0.0065f, 3.5f);
+    }
+
+    [[nodiscard]] size_t profileCount() const noexcept { return profiles_.size(); }
+    [[nodiscard]] bool isLoaded() const noexcept { return !profiles_.empty(); }
+
+    void clear() noexcept { profiles_.clear(); }
+
+    static std::string normalizeName(std::string_view input);
+
+private:
+    std::vector<EmpiricalCalibrationProfile> profiles_;
+};
 
 } // namespace irffb

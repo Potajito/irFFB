@@ -67,6 +67,36 @@ void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
             s.use_360 = parseBool(val, s.use_360);
         } else if (key == "reduce_when_parked") {
             s.reduce_when_parked = parseBool(val, s.reduce_when_parked);
+        } else if (key == "soft_limiter_enabled") {
+            s.soft_limiter_enabled = parseBool(val, s.soft_limiter_enabled);
+        } else if (key == "soft_limiter_threshold") {
+            s.soft_limiter_threshold = std::stof(std::string(val));
+        } else if (key == "soft_limiter_knee") {
+            s.soft_limiter_knee = std::stof(std::string(val));
+        } else if (key == "soft_limiter_ratio") {
+            s.soft_limiter_ratio = std::stof(std::string(val));
+        } else if (key == "crash_protection_enabled") {
+            s.crash_protection_enabled = parseBool(val, s.crash_protection_enabled);
+        } else if (key == "crash_long_g") {
+            s.crash_long_g = std::stof(std::string(val));
+        } else if (key == "crash_lat_g") {
+            s.crash_lat_g = std::stof(std::string(val));
+        } else if (key == "crash_duration") {
+            s.crash_duration = std::stof(std::string(val));
+        } else if (key == "crash_recovery") {
+            s.crash_recovery = std::stof(std::string(val));
+        } else if (key == "crash_reduction") {
+            s.crash_reduction = std::stof(std::string(val));
+        } else if (key == "curb_protection_enabled") {
+            s.curb_protection_enabled = parseBool(val, s.curb_protection_enabled);
+        } else if (key == "curb_shock_vel") {
+            s.curb_shock_vel = std::stof(std::string(val));
+        } else if (key == "curb_duration") {
+            s.curb_duration = std::stof(std::string(val));
+        } else if (key == "curb_recovery") {
+            s.curb_recovery = std::stof(std::string(val));
+        } else if (key == "curb_reduction") {
+            s.curb_reduction = std::stof(std::string(val));
         }
     } catch (...) {
         // Ignore malformed values and keep existing field.
@@ -87,7 +117,22 @@ void writeProfileSection(std::ostream& out, std::string_view section, const DspS
     out << "understeer=" << s.understeer << '\n';
     out << "understeer_offset=" << s.understeer_offset << '\n';
     out << "use_360=" << (s.use_360 ? "true" : "false") << '\n';
-    out << "reduce_when_parked=" << (s.reduce_when_parked ? "true" : "false") << "\n\n";
+    out << "reduce_when_parked=" << (s.reduce_when_parked ? "true" : "false") << '\n';
+    out << "soft_limiter_enabled=" << (s.soft_limiter_enabled ? "true" : "false") << '\n';
+    out << "soft_limiter_threshold=" << s.soft_limiter_threshold << '\n';
+    out << "soft_limiter_knee=" << s.soft_limiter_knee << '\n';
+    out << "soft_limiter_ratio=" << s.soft_limiter_ratio << '\n';
+    out << "crash_protection_enabled=" << (s.crash_protection_enabled ? "true" : "false") << '\n';
+    out << "crash_long_g=" << s.crash_long_g << '\n';
+    out << "crash_lat_g=" << s.crash_lat_g << '\n';
+    out << "crash_duration=" << s.crash_duration << '\n';
+    out << "crash_recovery=" << s.crash_recovery << '\n';
+    out << "crash_reduction=" << s.crash_reduction << '\n';
+    out << "curb_protection_enabled=" << (s.curb_protection_enabled ? "true" : "false") << '\n';
+    out << "curb_shock_vel=" << s.curb_shock_vel << '\n';
+    out << "curb_duration=" << s.curb_duration << '\n';
+    out << "curb_recovery=" << s.curb_recovery << '\n';
+    out << "curb_reduction=" << s.curb_reduction << "\n\n";
 }
 
 } // namespace
@@ -115,6 +160,22 @@ DspSettings SettingsManager::clampSettings(DspSettings s) noexcept
     s.sop_offset = std::clamp(s.sop_offset, 0.0f, 100.0f);
     s.understeer = std::clamp(s.understeer, 0.0f, 100.0f);
     s.understeer_offset = std::clamp(s.understeer_offset, 0.0f, 100.0f);
+
+    s.soft_limiter_threshold = std::clamp(s.soft_limiter_threshold, 0.1f, 1.0f);
+    s.soft_limiter_knee = std::clamp(s.soft_limiter_knee, 0.0f, 1.0f);
+    s.soft_limiter_ratio = std::clamp(s.soft_limiter_ratio, 1.0f, 50.0f);
+
+    s.crash_long_g = std::clamp(s.crash_long_g, 1.0f, 30.0f);
+    s.crash_lat_g = std::clamp(s.crash_lat_g, 1.0f, 30.0f);
+    s.crash_duration = std::clamp(s.crash_duration, 0.0f, 10.0f);
+    s.crash_recovery = std::clamp(s.crash_recovery, 0.0f, 10.0f);
+    s.crash_reduction = std::clamp(s.crash_reduction, 0.0f, 1.0f);
+
+    s.curb_shock_vel = std::clamp(s.curb_shock_vel, 0.05f, 10.0f);
+    s.curb_duration = std::clamp(s.curb_duration, 0.0f, 5.0f);
+    s.curb_recovery = std::clamp(s.curb_recovery, 0.0f, 5.0f);
+    s.curb_reduction = std::clamp(s.curb_reduction, 0.0f, 1.0f);
+
     return s;
 }
 

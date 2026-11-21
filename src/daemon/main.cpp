@@ -74,6 +74,7 @@ struct TelemetrySlot
 {
     TelemetryFrame frame{};
     const UndersteerCoefs* us_coefs = nullptr;
+    const EmpiricalCalibrationProfile* empirical_profile = nullptr;
 };
 
 // Single-producer (telemetry thread) / single-consumer (RT FFB thread) double buffer.
@@ -82,12 +83,15 @@ struct SharedTelemetryInput
     std::array<TelemetrySlot, 2> slots{};
     std::atomic<uint64_t> version{0};
 
-    void publish(const TelemetryFrame& frame, const UndersteerCoefs* coefs) noexcept
+    void publish(const TelemetryFrame& frame,
+                 const UndersteerCoefs* coefs,
+                 const EmpiricalCalibrationProfile* empirical_profile = nullptr) noexcept
     {
         const uint64_t next_ver = version.load(std::memory_order_relaxed) + 1;
         TelemetrySlot& dst = slots[next_ver & 1ULL];
         dst.frame = frame;
         dst.us_coefs = coefs;
+        dst.empirical_profile = empirical_profile;
         version.store(next_ver, std::memory_order_release);
     }
 
@@ -380,7 +384,7 @@ int main(int argc, char** argv)
 
             const DspSettings cur_settings = shared_config.load();
             if (shared_telem_in.consumeIfNew(last_telem_ver, telem_slot)) {
-                engine.effects().processTelemetry(telem_slot.frame, cur_settings, telem_slot.us_coefs);
+                engine.effects().processTelemetry(telem_slot.frame, cur_settings, telem_slot.us_coefs, telem_slot.empirical_profile);
             }
 
             bool got_packet = false;
@@ -408,6 +412,13 @@ int main(int argc, char** argv)
         }
     });
 
+    CalibrationDatabase cal_db;
+    if (cal_db.autoLoad()) {
+        std::printf("[irffbd] Loaded %zu car empirical calibration profiles\n", cal_db.profileCount());
+    } else {
+        std::printf("[irffbd] No car calibration database found; using analytical fallback\n");
+    }
+
     // Thread 2: Telemetry Ingestion Thread (/dev/shm/irsdk_mirror)
     std::thread telemetry_thread([&]() {
         IrsdkMirror mirror;
@@ -415,13 +426,15 @@ int main(int argc, char** argv)
         int32_t last_session_update = -1;
         bool vars_resolved = false;
 
-        VarSlot s_speed, s_vx, s_vy, s_yaw_rate, s_lat_accel;
+        VarSlot s_speed, s_vx, s_vy, s_yaw_rate, s_lat_accel, s_long_accel;
         VarSlot s_steer, s_steer_max, s_sw_torque, s_on_track, s_rpm;
         VarSlot s_lf_st, s_rf_st, s_cf_st;
+        VarSlot s_lf_vel_st, s_rf_vel_st, s_cf_vel_st;
 
         std::string active_car;
         float car_redline = 0.0f;
         const UndersteerCoefs* active_us_coefs = nullptr;
+        const EmpiricalCalibrationProfile* active_empirical_profile = nullptr;
         bool was_connected = false;
         auto last_valid_tick_time = std::chrono::steady_clock::time_point{};
 
@@ -434,6 +447,7 @@ int main(int argc, char** argv)
                         last_session_update = -1;
                         active_car.clear();
                         active_us_coefs = nullptr;
+                        active_empirical_profile = nullptr;
                         {
                             std::lock_guard<std::mutex> lk(display_telem.mtx);
                             display_telem.connected = false;
@@ -443,7 +457,7 @@ int main(int argc, char** argv)
                             display_telem.car.clear();
                         }
                         TelemetryFrame zero_frame{};
-                        shared_telem_in.publish(zero_frame, nullptr);
+                        shared_telem_in.publish(zero_frame, nullptr, nullptr);
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                     continue;
@@ -468,14 +482,22 @@ int main(int argc, char** argv)
                     if (mirror.parseCarPath(parsed_car) && parsed_car != active_car) {
                         active_car = parsed_car;
                         active_us_coefs = findUndersteerCoefs(active_car);
+                        std::string screen_name;
+                        if (mirror.parseCarScreenName(screen_name) && !screen_name.empty()) {
+                            active_empirical_profile = cal_db.findProfile(screen_name);
+                        }
+                        if (!active_empirical_profile) {
+                            active_empirical_profile = cal_db.findProfile(active_car);
+                        }
                         {
                             std::lock_guard<std::mutex> lk(config_mutex);
                             const DspSettings prof = settings_mgr.getProfile(active_car);
                             shared_config.store(prof);
                         }
                         broadcast_settings_req.store(true, std::memory_order_relaxed);
-                        std::printf("[irffbd] Active car: %s (understeer table: %s)\n",
+                        std::printf("[irffbd] Active car: %s (calibration: %s, legacy understeer: %s)\n",
                                     active_car.c_str(),
+                                    active_empirical_profile ? active_empirical_profile->car_name.c_str() : "analytical fallback",
                                     active_us_coefs ? "matched" : "default");
                     }
                     if (!mirror.parseCarRedline(car_redline)) {
@@ -489,6 +511,7 @@ int main(int argc, char** argv)
                     s_vy = findVar(mirror, "VelocityY");
                     s_yaw_rate = findVar(mirror, "YawRate");
                     s_lat_accel = findVar(mirror, "LatAccel");
+                    s_long_accel = findVar(mirror, "LongAccel");
                     s_steer = findVar(mirror, "SteeringWheelAngle");
                     s_steer_max = findVar(mirror, "SteeringWheelAngleMax");
                     s_sw_torque = findVar(mirror, "SteeringWheelTorque");
@@ -497,6 +520,9 @@ int main(int argc, char** argv)
                     s_lf_st = findVar(mirror, "LFshockDefl_ST");
                     s_rf_st = findVar(mirror, "RFshockDefl_ST");
                     s_cf_st = findVar(mirror, "CFshockDefl_ST");
+                    s_lf_vel_st = findVar(mirror, "LFshockVel_ST");
+                    s_rf_vel_st = findVar(mirror, "RFshockVel_ST");
+                    s_cf_vel_st = findVar(mirror, "CFshockVel_ST");
                     vars_resolved = true;
                 }
 
@@ -506,6 +532,7 @@ int main(int argc, char** argv)
                 frame.v_y = readFloat(row_buf, s_vy);
                 frame.yaw_rate = readFloat(row_buf, s_yaw_rate);
                 frame.lat_accel = readFloat(row_buf, s_lat_accel);
+                frame.long_accel = readFloat(row_buf, s_long_accel);
                 frame.steer = readFloat(row_buf, s_steer);
                 frame.steer_max = readFloat(row_buf, s_steer_max);
                 frame.sw_torque = readFloat(row_buf, s_sw_torque);
@@ -516,8 +543,18 @@ int main(int argc, char** argv)
                 if (!frame.has_lf_rf_st) {
                     frame.has_cf_st = readShockArray(row_buf, s_cf_st, frame.cf_shock_defl_st);
                 }
+                frame.has_shock_vel =
+                    readShockArray(row_buf, s_lf_vel_st, frame.lf_shock_vel_st) &&
+                    readShockArray(row_buf, s_rf_vel_st, frame.rf_shock_vel_st);
+                if (frame.has_shock_vel) {
+                    float max_sv = 0.0f;
+                    for (size_t i = 0; i < kDirectInterpSamples; ++i) {
+                        max_sv = std::max({max_sv, std::abs(frame.lf_shock_vel_st[i]), std::abs(frame.rf_shock_vel_st[i])});
+                    }
+                    frame.max_shock_velocity = max_sv;
+                }
 
-                shared_telem_in.publish(frame, active_us_coefs);
+                shared_telem_in.publish(frame, active_us_coefs, active_empirical_profile);
 
                 const float rpm = readFloat(row_buf, s_rpm);
                 {
@@ -540,6 +577,7 @@ int main(int argc, char** argv)
                         last_session_update = -1;
                         active_car.clear();
                         active_us_coefs = nullptr;
+                        active_empirical_profile = nullptr;
 
                         {
                             std::lock_guard<std::mutex> lk(display_telem.mtx);
@@ -551,7 +589,7 @@ int main(int argc, char** argv)
                         }
 
                         TelemetryFrame zero_frame{};
-                        shared_telem_in.publish(zero_frame, nullptr);
+                        shared_telem_in.publish(zero_frame, nullptr, nullptr);
 
                         std::printf("[irffbd] iRacing telemetry disconnected (timeout > 2.0s)\n");
                     }

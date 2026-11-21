@@ -61,6 +61,21 @@ void testSettingsPersistence()
     def.understeer_offset = 10.0f;
     def.use_360 = true;
     def.reduce_when_parked = false;
+    def.soft_limiter_enabled = true;
+    def.soft_limiter_threshold = 0.85f;
+    def.soft_limiter_knee = 0.15f;
+    def.soft_limiter_ratio = 8.0f;
+    def.crash_protection_enabled = true;
+    def.crash_long_g = 6.0f;
+    def.crash_lat_g = 7.0f;
+    def.crash_duration = 0.25f;
+    def.crash_recovery = 0.50f;
+    def.crash_reduction = 0.90f;
+    def.curb_protection_enabled = true;
+    def.curb_shock_vel = 1.8f;
+    def.curb_duration = 0.12f;
+    def.curb_recovery = 0.20f;
+    def.curb_reduction = 0.60f;
     mgr.setDefaultProfile(def);
 
     DspSettings mx5 = def;
@@ -92,6 +107,22 @@ void testSettingsPersistence()
     assert(loaded.getProfile("mx5 mx52016").mode == FfbMode::DirectFilter360);
     assert(std::fabs(loaded.getProfile("mx5 mx52016").understeer - 60.0f) < 1e-4f);
     assert(loaded.getProfile("unknown_car").max_force == 55);
+
+    assert(loaded.defaultProfile().soft_limiter_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().soft_limiter_threshold - 0.85f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().soft_limiter_knee - 0.15f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().soft_limiter_ratio - 8.0f) < 1e-4f);
+    assert(loaded.defaultProfile().crash_protection_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().crash_long_g - 6.0f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().crash_lat_g - 7.0f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().crash_duration - 0.25f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().crash_recovery - 0.50f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().crash_reduction - 0.90f) < 1e-4f);
+    assert(loaded.defaultProfile().curb_protection_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().curb_shock_vel - 1.8f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().curb_duration - 0.12f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().curb_recovery - 0.20f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().curb_reduction - 0.60f) < 1e-4f);
 
     std::filesystem::remove(tmp_ini);
     std::printf("  [PASS] SettingsManager INI persistence & clamping\n");
@@ -143,7 +174,7 @@ void testIpcRoundTrip()
     // Send ping + set_settings + get_state + reset_clip
     const char* cmds =
         "{\"type\":\"ping\"}\n"
-        "{\"type\":\"set_settings\",\"max_force\":65,\"sop\":42.5,\"use_360\":false}\n"
+        "{\"type\":\"set_settings\",\"max_force\":65,\"sop\":42.5,\"use_360\":false,\"soft_limiter_enabled\":true,\"soft_limiter_threshold\":0.80,\"crash_protection_enabled\":true,\"crash_reduction\":0.75}\n"
         "{\"type\":\"get_state\"}\n"
         "{\"type\":\"reset_clip\"}\n";
     const ssize_t wn = ::send(client, cmds, std::strlen(cmds), 0);
@@ -158,11 +189,17 @@ void testIpcRoundTrip()
     assert(rx.find("\"max_force\":65") != std::string::npos);
     assert(rx.find("\"sop\":42.50") != std::string::npos);
     assert(rx.find("\"use_360\":false") != std::string::npos);
+    assert(rx.find("\"soft_limiter_enabled\":true") != std::string::npos);
+    assert(rx.find("\"crash_protection_enabled\":true") != std::string::npos);
     assert(rx.find("\"type\":\"telemetry\"") != std::string::npos);
     assert(rx.find("\"rpm\":7200.0") != std::string::npos);
     assert(active_settings.max_force == 65);
     assert(std::fabs(active_settings.sop - 42.5f) < 1e-4f);
     assert(active_settings.use_360 == false);
+    assert(active_settings.soft_limiter_enabled == true);
+    assert(std::fabs(active_settings.soft_limiter_threshold - 0.80f) < 1e-4f);
+    assert(active_settings.crash_protection_enabled == true);
+    assert(std::fabs(active_settings.crash_reduction - 0.75f) < 1e-4f);
     assert(reset_clip_called);
 
     ::close(client);
