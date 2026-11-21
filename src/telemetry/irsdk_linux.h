@@ -2,6 +2,7 @@
 
 #include "telemetry/irsdk_defines.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -20,7 +21,7 @@ public:
     void close();
 
     bool isOpen() const { return mapped_ != nullptr; }
-    bool isConnected() const;
+    bool isConnected(int timeout_ms = 1500) const;
 
     // Polls for a newer telemetry tick and copies the row into out_buf.
     // Returns true if a new tick was copied.
@@ -37,11 +38,13 @@ public:
     bool parseCarRedline(float& out_redline) const;
 
     int32_t lastTickCount() const { return last_tick_count_; }
+    std::chrono::steady_clock::time_point lastTickTime() const { return last_tick_time_; }
 
 private:
     int fd_ = -1;
     const char* mapped_ = nullptr;
     size_t mapped_size_ = 0;
     int32_t last_tick_count_ = -1;
+    std::chrono::steady_clock::time_point last_tick_time_{};
     std::string path_;
 };

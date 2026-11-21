@@ -1,0 +1,13 @@
+[Unit]
+Description=Winehub Sim Racing Telemetry Bridge Daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=WINECARTE_WINE2LINUX_EXE=%h/.local/bin/wine2linux.exe
+ExecStart=%h/.local/bin/winehub --prefix %h/linux-simracing-utils/pfx
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -15,11 +15,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <mutex>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <string>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -295,14 +300,6 @@ int main(int argc, char** argv)
     std::atomic<bool> broadcast_settings_req{false};
     std::chrono::steady_clock::time_point last_settings_change{};
 
-    // Initialize virtual wheel (/dev/uinput)
-    UinputWheel uinput_wheel;
-    if (!uinput_wheel.create()) {
-        std::fprintf(stderr, "[irffbd] Failed to create virtual wheel via /dev/uinput\n");
-        return 1;
-    }
-    std::printf("[irffbd] Virtual wheel ready: %s\n", uinput_wheel.eventDevicePath().c_str());
-
     // Initialize physical wheel (evdev)
     EvdevWheel evdev_wheel;
     if (!no_evdev) {
@@ -316,6 +313,20 @@ int main(int argc, char** argv)
         } else {
             std::printf("[irffbd] No physical FF wheel found; running virtual-only\n");
         }
+    }
+
+    // Initialize virtual wheel (/dev/uinput), cloning capabilities from physical wheel if open
+    UinputWheel uinput_wheel;
+    UinputWheel::Config uinput_config{};
+    if (!uinput_wheel.create(uinput_config, evdev_wheel.isOpen() ? evdev_wheel.fd() : -1)) {
+        std::fprintf(stderr, "[irffbd] Failed to create virtual wheel via /dev/uinput\n");
+        return 1;
+    }
+    std::printf("[irffbd] Virtual wheel ready: %s\n", uinput_wheel.eventDevicePath().c_str());
+
+    // Sync initial physical wheel steering position to virtual wheel
+    if (evdev_wheel.isOpen()) {
+        uinput_wheel.sendSteering(evdev_wheel.getPositionNormalized());
     }
 
     // Start UNIX socket IPC server
@@ -356,7 +367,7 @@ int main(int argc, char** argv)
 
         auto read_wheel_x = [&]() -> int32_t {
             if (evdev_wheel.isOpen()) {
-                return evdev_wheel.pollPositionNormalized();
+                return evdev_wheel.getPositionNormalized();
             }
             return 0;
         };
@@ -412,75 +423,83 @@ int main(int argc, char** argv)
         float car_redline = 0.0f;
         const UndersteerCoefs* active_us_coefs = nullptr;
         bool was_connected = false;
+        auto last_valid_tick_time = std::chrono::steady_clock::time_point{};
 
         while (g_running.load(std::memory_order_relaxed)) {
             if (!mirror.isOpen()) {
                 if (!mirror.open(shm_path.c_str())) {
                     if (was_connected) {
                         was_connected = false;
-                        std::lock_guard<std::mutex> lk(display_telem.mtx);
-                        display_telem.connected = false;
-                        display_telem.on_track = false;
+                        vars_resolved = false;
+                        last_session_update = -1;
+                        active_car.clear();
+                        active_us_coefs = nullptr;
+                        {
+                            std::lock_guard<std::mutex> lk(display_telem.mtx);
+                            display_telem.connected = false;
+                            display_telem.on_track = false;
+                            display_telem.rpm = 0.0f;
+                            display_telem.speed = 0.0f;
+                            display_telem.car.clear();
+                        }
+                        TelemetryFrame zero_frame{};
+                        shared_telem_in.publish(zero_frame, nullptr);
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                     continue;
                 }
             }
 
-            if (!mirror.isConnected()) {
-                if (was_connected) {
-                    was_connected = false;
+            int32_t tick = -1;
+            if (mirror.pollNewData(row_buf, &tick)) {
+                last_valid_tick_time = std::chrono::steady_clock::now();
+
+                if (!was_connected) {
+                    was_connected = true;
                     vars_resolved = false;
                     last_session_update = -1;
-                    std::lock_guard<std::mutex> lk(display_telem.mtx);
-                    display_telem.connected = false;
-                    display_telem.on_track = false;
+                    std::printf("[irffbd] iRacing telemetry connected (live ticks detected)\n");
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                continue;
-            }
-            was_connected = true;
 
-            const irsdk_header* hdr = mirror.getHeader();
-            if (hdr && hdr->sessionInfoUpdate != last_session_update) {
-                last_session_update = hdr->sessionInfoUpdate;
-                std::string parsed_car;
-                if (mirror.parseCarPath(parsed_car) && parsed_car != active_car) {
-                    active_car = parsed_car;
-                    active_us_coefs = findUndersteerCoefs(active_car);
-                    {
-                        std::lock_guard<std::mutex> lk(config_mutex);
-                        const DspSettings prof = settings_mgr.getProfile(active_car);
-                        shared_config.store(prof);
+                const irsdk_header* hdr = mirror.getHeader();
+                if (hdr && hdr->sessionInfoUpdate != last_session_update) {
+                    last_session_update = hdr->sessionInfoUpdate;
+                    std::string parsed_car;
+                    if (mirror.parseCarPath(parsed_car) && parsed_car != active_car) {
+                        active_car = parsed_car;
+                        active_us_coefs = findUndersteerCoefs(active_car);
+                        {
+                            std::lock_guard<std::mutex> lk(config_mutex);
+                            const DspSettings prof = settings_mgr.getProfile(active_car);
+                            shared_config.store(prof);
+                        }
+                        broadcast_settings_req.store(true, std::memory_order_relaxed);
+                        std::printf("[irffbd] Active car: %s (understeer table: %s)\n",
+                                    active_car.c_str(),
+                                    active_us_coefs ? "matched" : "default");
                     }
-                    broadcast_settings_req.store(true, std::memory_order_relaxed);
-                    std::printf("[irffbd] Active car: %s (understeer table: %s)\n",
-                                active_car.c_str(),
-                                active_us_coefs ? "matched" : "default");
+                    if (!mirror.parseCarRedline(car_redline)) {
+                        car_redline = 0.0f;
+                    }
                 }
-                if (!mirror.parseCarRedline(car_redline)) {
-                    car_redline = 0.0f;
+
+                if (!vars_resolved) {
+                    s_speed = findVar(mirror, "Speed");
+                    s_vx = findVar(mirror, "VelocityX");
+                    s_vy = findVar(mirror, "VelocityY");
+                    s_yaw_rate = findVar(mirror, "YawRate");
+                    s_lat_accel = findVar(mirror, "LatAccel");
+                    s_steer = findVar(mirror, "SteeringWheelAngle");
+                    s_steer_max = findVar(mirror, "SteeringWheelAngleMax");
+                    s_sw_torque = findVar(mirror, "SteeringWheelTorque");
+                    s_on_track = findVar(mirror, "IsOnTrack");
+                    s_rpm = findVar(mirror, "RPM");
+                    s_lf_st = findVar(mirror, "LFshockDefl_ST");
+                    s_rf_st = findVar(mirror, "RFshockDefl_ST");
+                    s_cf_st = findVar(mirror, "CFshockDefl_ST");
+                    vars_resolved = true;
                 }
-            }
 
-            if (!vars_resolved) {
-                s_speed = findVar(mirror, "Speed");
-                s_vx = findVar(mirror, "VelocityX");
-                s_vy = findVar(mirror, "VelocityY");
-                s_yaw_rate = findVar(mirror, "YawRate");
-                s_lat_accel = findVar(mirror, "LatAccel");
-                s_steer = findVar(mirror, "SteeringWheelAngle");
-                s_steer_max = findVar(mirror, "SteeringWheelAngleMax");
-                s_sw_torque = findVar(mirror, "SteeringWheelTorque");
-                s_on_track = findVar(mirror, "IsOnTrack");
-                s_rpm = findVar(mirror, "RPM");
-                s_lf_st = findVar(mirror, "LFshockDefl_ST");
-                s_rf_st = findVar(mirror, "RFshockDefl_ST");
-                s_cf_st = findVar(mirror, "CFshockDefl_ST");
-                vars_resolved = true;
-            }
-
-            if (mirror.pollNewData(row_buf)) {
                 TelemetryFrame frame;
                 frame.speed = readFloat(row_buf, s_speed);
                 frame.v_x = readFloat(row_buf, s_vx);
@@ -511,8 +530,241 @@ int main(int argc, char** argv)
                     display_telem.speed = frame.speed;
                 }
             } else {
+                if (was_connected) {
+                    const auto now = std::chrono::steady_clock::now();
+                    constexpr auto kTimeout = std::chrono::milliseconds(2000);
+                    if (last_valid_tick_time != std::chrono::steady_clock::time_point{} &&
+                        (now - last_valid_tick_time) > kTimeout) {
+                        was_connected = false;
+                        vars_resolved = false;
+                        last_session_update = -1;
+                        active_car.clear();
+                        active_us_coefs = nullptr;
+
+                        {
+                            std::lock_guard<std::mutex> lk(display_telem.mtx);
+                            display_telem.connected = false;
+                            display_telem.on_track = false;
+                            display_telem.rpm = 0.0f;
+                            display_telem.speed = 0.0f;
+                            display_telem.car.clear();
+                        }
+
+                        TelemetryFrame zero_frame{};
+                        shared_telem_in.publish(zero_frame, nullptr);
+
+                        std::printf("[irffbd] iRacing telemetry disconnected (timeout > 2.0s)\n");
+                    }
+                }
                 std::this_thread::sleep_for(std::chrono::microseconds(500));
             }
+        }
+    });
+
+    // Thread 3: Physical Input Forwarding Thread (physical evdev -> virtual uinput)
+    std::thread input_thread([&]() {
+        if (!evdev_wheel.isOpen()) {
+            return;
+        }
+
+        const int evdev_fd = evdev_wheel.fd();
+        struct pollfd pfd{};
+        pfd.fd = evdev_fd;
+        pfd.events = POLLIN;
+
+        constexpr size_t kMaxEvents = 32;
+        struct input_event src_events[kMaxEvents];
+        struct input_event out_events[kMaxEvents];
+
+        while (g_running.load(std::memory_order_relaxed)) {
+            const int pr = ::poll(&pfd, 1, 20);
+            if (pr <= 0) {
+                continue;
+            }
+
+            const ssize_t n = ::read(evdev_fd, src_events, sizeof(src_events));
+            if (n <= 0) {
+                continue;
+            }
+
+            const size_t count = static_cast<size_t>(n) / sizeof(struct input_event);
+            size_t out_count = 0;
+
+            for (size_t i = 0; i < count; ++i) {
+                const auto& ev = src_events[i];
+                if (ev.type == EV_ABS && ev.code == ABS_X) {
+                    evdev_wheel.updateAbsX(ev.value);
+                    out_events[out_count] = ev;
+                    out_events[out_count].value = evdev_wheel.normalizeAbsX(ev.value);
+                    ++out_count;
+                } else if (ev.type == EV_ABS || ev.type == EV_KEY || ev.type == EV_SYN) {
+                    out_events[out_count] = ev;
+                    ++out_count;
+                }
+            }
+
+            if (out_count > 0 && uinput_wheel.isOpen()) {
+                uinput_wheel.sendEvents(out_events, out_count);
+            }
+        }
+    });
+
+    // Thread 4: Automatic Wine Telemetry Bridge Supervisor
+    std::thread bridge_thread([&]() {
+        pid_t bridge_child_pid = -1;
+        pid_t last_game_pid = -1;
+
+        auto findSimPid = []() -> pid_t {
+            DIR* proc_dir = ::opendir("/proc");
+            if (!proc_dir) return -1;
+            pid_t found_pid = -1;
+            while (const dirent* ent = ::readdir(proc_dir)) {
+                if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+                char* end = nullptr;
+                const long pid = std::strtol(ent->d_name, &end, 10);
+                if (*end != '\0' || pid <= 0) continue;
+
+                char comm_path[64];
+                std::snprintf(comm_path, sizeof(comm_path), "/proc/%ld/comm", pid);
+                FILE* f = std::fopen(comm_path, "r");
+                if (f) {
+                    char comm[64]{};
+                    if (std::fgets(comm, sizeof(comm), f)) {
+                        if (std::strstr(comm, "iRacingSim64DX1")) {
+                            found_pid = static_cast<pid_t>(pid);
+                            std::fclose(f);
+                            break;
+                        }
+                    }
+                    std::fclose(f);
+                }
+            }
+            ::closedir(proc_dir);
+            return found_pid;
+        };
+
+        auto readEnvVar = [](pid_t pid, const std::string& key) -> std::string {
+            char env_path[64];
+            std::snprintf(env_path, sizeof(env_path), "/proc/%d/environ", pid);
+            int fd = ::open(env_path, O_RDONLY);
+            if (fd < 0) return {};
+            std::string content;
+            char buf[1024];
+            ssize_t n;
+            while ((n = ::read(fd, buf, sizeof(buf))) > 0) {
+                content.append(buf, n);
+            }
+            ::close(fd);
+
+            size_t pos = 0;
+            const std::string prefix = key + "=";
+            while (pos < content.size()) {
+                size_t next_nul = content.find('\0', pos);
+                if (next_nul == std::string::npos) next_nul = content.size();
+                std::string entry = content.substr(pos, next_nul - pos);
+                if (entry.rfind(prefix, 0) == 0) {
+                    return entry.substr(prefix.size());
+                }
+                pos = next_nul + 1;
+            }
+            return {};
+        };
+
+        while (g_running.load(std::memory_order_relaxed)) {
+            if (bridge_child_pid > 0) {
+                int status = 0;
+                pid_t r = ::waitpid(bridge_child_pid, &status, WNOHANG);
+                if (r != 0) {
+                    bridge_child_pid = -1;
+                    last_game_pid = -1;
+                } else if (last_game_pid > 0 && ::kill(last_game_pid, 0) != 0) {
+                    ::kill(bridge_child_pid, SIGTERM);
+                    ::waitpid(bridge_child_pid, &status, 0);
+                    bridge_child_pid = -1;
+                    last_game_pid = -1;
+                    std::printf("[irffbd] Sim process exited; stopped telemetry bridge\n");
+                }
+            }
+
+            if (bridge_child_pid <= 0) {
+                pid_t sim_pid = findSimPid();
+                if (sim_pid > 0) {
+                    std::string tool_paths = readEnvVar(sim_pid, "STEAM_COMPAT_TOOL_PATHS");
+                    std::string wine_prefix = readEnvVar(sim_pid, "WINEPREFIX");
+                    std::string wine_dll_path = readEnvVar(sim_pid, "WINEDLLPATH");
+                    std::string wine_exe;
+
+                    if (!tool_paths.empty()) {
+                        size_t colon = tool_paths.find(':');
+                        std::string base = (colon != std::string::npos) ? tool_paths.substr(0, colon) : tool_paths;
+                        wine_exe = base + "/files/bin/wine";
+                        if (::access(wine_exe.c_str(), X_OK) != 0) {
+                            wine_exe = base + "/bin/wine";
+                        }
+                    }
+
+                    const char* w2l_path = "/home/pablo/.local/bin/wine2linux.exe";
+                    if (!wine_exe.empty() && ::access(wine_exe.c_str(), X_OK) == 0 &&
+                        ::access(w2l_path, R_OK) == 0) {
+                        pid_t fork_pid = ::fork();
+                        if (fork_pid == 0) {
+                            int null_fd = ::open("/dev/null", O_RDWR);
+                            if (null_fd >= 0) {
+                                ::dup2(null_fd, STDIN_FILENO);
+                                ::dup2(null_fd, STDOUT_FILENO);
+                                ::dup2(null_fd, STDERR_FILENO);
+                                ::close(null_fd);
+                            }
+                            char pid_str[32];
+                            std::snprintf(pid_str, sizeof(pid_str), "%d", sim_pid);
+                            std::string path_env = (wine_exe.substr(0, wine_exe.rfind('/')) + ":/usr/bin:/bin");
+
+                            std::string env_pfx = "WINEPREFIX=" + wine_prefix;
+                            std::string env_dll = "WINEDLLPATH=" + wine_dll_path;
+                            std::string env_pth = "PATH=" + path_env;
+
+                            const char* args[] = {
+                                "nsenter",
+                                "--preserve-credentials",
+                                "-U",
+                                "-m",
+                                "-t",
+                                pid_str,
+                                "--",
+                                "env",
+                                "-i",
+                                "HOME=/home/pablo",
+                                env_pfx.c_str(),
+                                env_dll.c_str(),
+                                env_pth.c_str(),
+                                wine_exe.c_str(),
+                                w2l_path,
+                                "--from-wine",
+                                "Local\\IRSDKMemMapFileName|irsdk_mirror|1191936",
+                                "--event",
+                                "Local\\IRSDKDataValidEvent",
+                                nullptr
+                            };
+
+                            ::execvp("nsenter", const_cast<char**>(args));
+                            ::_exit(127);
+                        } else if (fork_pid > 0) {
+                            bridge_child_pid = fork_pid;
+                            last_game_pid = sim_pid;
+                            std::printf("[irffbd] Automatically spawned wine2linux telemetry bridge (PID %d) for sim PID %d\n",
+                                        bridge_child_pid, sim_pid);
+                        }
+                    }
+                }
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        }
+
+        if (bridge_child_pid > 0) {
+            ::kill(bridge_child_pid, SIGTERM);
+            int status = 0;
+            ::waitpid(bridge_child_pid, &status, 0);
         }
     });
 
@@ -609,6 +861,12 @@ int main(int argc, char** argv)
     }
     if (ffb_thread.joinable()) {
         ffb_thread.join();
+    }
+    if (input_thread.joinable()) {
+        input_thread.join();
+    }
+    if (bridge_thread.joinable()) {
+        bridge_thread.join();
     }
     uinput_wheel.destroy();
     evdev_wheel.close();

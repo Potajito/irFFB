@@ -110,6 +110,28 @@ def render_systemd_service(exec_start: str | None = None) -> str:
     )
 
 
+def render_winehub_service(
+    winehub_bin: str | Path,
+    wine2linux_bin: str | Path | None = None,
+    prefix_path: str | Path | None = None,
+) -> str:
+    env_line = f"Environment=WINECARTE_WINE2LINUX_EXE={wine2linux_bin}\n" if wine2linux_bin else ""
+    prefix_arg = f" --prefix {prefix_path}" if prefix_path else ""
+    return (
+        "[Unit]\n"
+        "Description=Winehub Sim Racing Telemetry Bridge Daemon\n"
+        "After=graphical-session.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"{env_line}"
+        f"ExecStart={winehub_bin}{prefix_arg}\n"
+        "Restart=on-failure\n"
+        "RestartSec=3\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
 @dataclass(frozen=True)
 class ActionResult:
     ok: bool
@@ -132,6 +154,21 @@ class SystemdStatus:
     systemctl_available: bool
     service_path: Path
     exec_start: str
+
+
+@dataclass(frozen=True)
+class WinehubStatus:
+    winehub_installed: bool
+    winehub_bin: Path | None
+    wine2linux_bin: Path | None
+    service_installed: bool
+    service_enabled: bool
+    service_active: bool
+    process_running: bool
+    systemctl_available: bool
+    service_path: Path
+    detected_prefix: Path | None
+    running_source: str  # "simhub", "systemd", "process", "none"
 
 
 @dataclass(frozen=True)
@@ -163,6 +200,9 @@ class SystemIntegrationManager:
         udev_rule_path: Path = UDEV_RULE_PATH,
         uinput_dev_path: Path = UINPUT_DEV_PATH,
         sys_input_dir: Path = Path("/sys/class/input"),
+        winehub_bin_path: Path | None = None,
+        wine2linux_bin_path: Path | None = None,
+        wine_prefix_path: Path | None = None,
         runner: CommandRunner = default_command_runner,
     ) -> None:
         self._home = home_dir or Path.home()
@@ -171,11 +211,18 @@ class SystemIntegrationManager:
         self._udev_rule_path = udev_rule_path
         self._uinput_dev_path = uinput_dev_path
         self._sys_input_dir = sys_input_dir
+        self._winehub_bin_override = winehub_bin_path
+        self._wine2linux_bin_override = wine2linux_bin_path
+        self._wine_prefix_override = wine_prefix_path
         self._runner = runner
 
     @property
     def systemd_service_path(self) -> Path:
         return self._config_dir / "systemd" / "user" / "irffbd.service"
+
+    @property
+    def winehub_service_path(self) -> Path:
+        return self._config_dir / "systemd" / "user" / "winehub.service"
 
     @property
     def proton_helper_path(self) -> Path:
@@ -288,6 +335,186 @@ class SystemIntegrationManager:
         svc_path = self.systemd_service_path
         if shutil.which("systemctl") is not None:
             self._runner(["systemctl", "--user", "disable", "--now", "irffbd.service"])
+        if svc_path.exists():
+            svc_path.unlink()
+        if shutil.which("systemctl") is not None:
+            self._runner(["systemctl", "--user", "daemon-reload"])
+        return ActionResult(True, f"Disabled and removed {svc_path}.")
+
+    # ---- Winehub telemetry bridge (systemd --user) ----
+
+    def detect_winehub_bin(self) -> Path | None:
+        if self._winehub_bin_override is not None:
+            return self._winehub_bin_override if self._winehub_bin_override.is_file() else None
+
+        candidates: list[Path] = []
+        which_bin = shutil.which("winehub")
+        if which_bin:
+            candidates.append(Path(which_bin))
+        candidates.extend([
+            self._home / ".local" / "bin" / "winehub",
+            self._home / "linux-simracing-utils" / "bin" / "winehub",
+            Path("/home/pablo/.local/bin/winehub"),
+            Path("/home/pablo/linux-simracing-utils/bin/winehub"),
+        ])
+        for cand in candidates:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+        return None
+
+    def detect_wine2linux_bin(self, winehub_bin: Path | None = None) -> Path | None:
+        if self._wine2linux_bin_override is not None:
+            return self._wine2linux_bin_override if self._wine2linux_bin_override.is_file() else None
+
+        candidates: list[Path] = []
+        env_exe = os.environ.get("WINECARTE_WINE2LINUX_EXE", "").strip()
+        if env_exe:
+            candidates.append(Path(env_exe))
+        if winehub_bin is not None:
+            candidates.append(winehub_bin.parent / "wine2linux.exe")
+        candidates.extend([
+            self._home / ".local" / "bin" / "wine2linux.exe",
+            self._home / "linux-simracing-utils" / "bin" / "wine2linux.exe",
+            Path("/home/pablo/.local/bin/wine2linux.exe"),
+            Path("/home/pablo/linux-simracing-utils/bin/wine2linux.exe"),
+        ])
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+        return None
+
+    def detect_wine_prefix(self) -> Path | None:
+        if self._wine_prefix_override is not None:
+            return self._wine_prefix_override
+
+        env_pfx = os.environ.get("WINEPREFIX", "").strip()
+        if env_pfx and Path(env_pfx).is_dir():
+            return Path(env_pfx)
+
+        candidates = [
+            self._home / "linux-simracing-utils" / "pfx",
+            Path("/home/pablo/linux-simracing-utils/pfx"),
+            Path("/var/home/pablo/linux-simracing-utils/pfx"),
+            self._home / ".wine",
+        ]
+        for cand in candidates:
+            if cand.is_dir():
+                return cand
+
+        if (self._home / "linux-simracing-utils").is_dir():
+            return self._home / "linux-simracing-utils" / "pfx"
+        return self._home / ".wine"
+
+    def is_winehub_running(self) -> tuple[bool, str]:
+        """Check if winehub is running.
+
+        Returns (is_running, source: 'systemd'|'simhub'|'process'|'none').
+        """
+        if shutil.which("systemctl") is not None:
+            res = self._runner(["systemctl", "--user", "is-active", "winehub.service"])
+            if res.returncode == 0:
+                return True, "systemd"
+
+        pidfile = self._home / "linux-simracing-utils" / "pfx" / "winehub.pid"
+        if pidfile.is_file():
+            try:
+                pid_str = pidfile.read_text(encoding="utf-8").strip()
+                if pid_str and Path(f"/proc/{pid_str}").is_dir():
+                    return True, "simhub"
+            except Exception:
+                pass
+
+        if shutil.which("pgrep") is not None:
+            res = self._runner(["pgrep", "-x", "winehub"])
+            if res.returncode == 0:
+                if pidfile.is_file():
+                    return True, "simhub"
+                return True, "process"
+
+        return False, "none"
+
+    def get_winehub_status(self) -> WinehubStatus:
+        svc_path = self.winehub_service_path
+        installed = svc_path.is_file()
+        systemctl_ok = shutil.which("systemctl") is not None
+        service_enabled = False
+        service_active = False
+
+        if installed and systemctl_ok:
+            en_res = self._runner(["systemctl", "--user", "is-enabled", "winehub.service"])
+            service_enabled = en_res.returncode == 0
+            act_res = self._runner(["systemctl", "--user", "is-active", "winehub.service"])
+            service_active = act_res.returncode == 0
+
+        running, running_source = self.is_winehub_running()
+        wh_bin = self.detect_winehub_bin()
+        w2l_bin = self.detect_wine2linux_bin(wh_bin)
+        pfx = self.detect_wine_prefix()
+
+        return WinehubStatus(
+            winehub_installed=wh_bin is not None,
+            winehub_bin=wh_bin,
+            wine2linux_bin=w2l_bin,
+            service_installed=installed,
+            service_enabled=service_enabled,
+            service_active=service_active,
+            process_running=running,
+            systemctl_available=systemctl_ok,
+            service_path=svc_path,
+            detected_prefix=pfx,
+            running_source=running_source,
+        )
+
+    def install_winehub_service(
+        self,
+        winehub_bin: Path | None = None,
+        wine2linux_bin: Path | None = None,
+        prefix: Path | None = None,
+    ) -> ActionResult:
+        if shutil.which("systemctl") is None:
+            return ActionResult(False, "systemctl not found on this system.")
+
+        wh = winehub_bin or self.detect_winehub_bin()
+        if wh is None:
+            return ActionResult(
+                False,
+                "winehub binary not found. Install Winecarte or linux-simracing-utils first.",
+            )
+
+        w2l = wine2linux_bin or self.detect_wine2linux_bin(wh)
+        pfx = prefix or self.detect_wine_prefix()
+        if pfx is not None:
+            pfx.mkdir(parents=True, exist_ok=True)
+
+        svc_path = self.winehub_service_path
+        svc_path.parent.mkdir(parents=True, exist_ok=True)
+        svc_path.write_text(render_winehub_service(wh, w2l, pfx), encoding="utf-8")
+
+        for cmd in (
+            ["systemctl", "--user", "daemon-reload"],
+            ["systemctl", "--user", "enable", "--now", "winehub.service"],
+        ):
+            res = self._runner(cmd)
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout or "systemctl failed").strip()
+                return ActionResult(False, f"Service file written, but '{' '.join(cmd)}' failed: {err}")
+
+        return ActionResult(True, f"Installed, enabled, and started {svc_path}.")
+
+    def toggle_winehub_service(self, start: bool) -> ActionResult:
+        if shutil.which("systemctl") is None:
+            return ActionResult(False, "systemctl not found on this system.")
+        action = "start" if start else "stop"
+        res = self._runner(["systemctl", "--user", action, "winehub.service"])
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or f"systemctl {action} failed").strip()
+            return ActionResult(False, err)
+        return ActionResult(True, f"winehub.service {action}ed.")
+
+    def remove_winehub_service(self) -> ActionResult:
+        svc_path = self.winehub_service_path
+        if shutil.which("systemctl") is not None:
+            self._runner(["systemctl", "--user", "disable", "--now", "winehub.service"])
         if svc_path.exists():
             svc_path.unlink()
         if shutil.which("systemctl") is not None:

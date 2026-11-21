@@ -211,3 +211,121 @@ def test_main_window_sync_and_car_switch(qapp: QApplication) -> None:
     client.settingsReceived.emit({"car": "dallara_p217", "mode": 720, "max_force": 65})
     assert win._car_label.text() == "dallara_p217"
     assert win._sliders["max_force"].value() == 65
+
+
+def test_main_window_winehub_warning_and_dismiss(qapp: QApplication, tmp_path: Path) -> None:
+    import subprocess
+    from system_integration import SystemIntegrationManager
+
+    client = IpcClient(socket_path="/tmp/nonexistent_irffb_test2.sock", reconnect_interval_ms=60000)
+
+    fake_state = {"winehub_running": False}
+
+    def fake_runner(cmd):
+        if cmd[0] == "pgrep":
+            return subprocess.CompletedProcess(cmd, 0 if fake_state["winehub_running"] else 1, stdout="", stderr="")
+        if cmd[:2] == ["systemctl", "--user"]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    mgr = SystemIntegrationManager(
+        home_dir=tmp_path,
+        config_dir=tmp_path / ".config",
+        runner=fake_runner,
+    )
+
+    win = MainWindow(client, system_integration_manager=mgr)
+    win.show()
+    pump_events(10)
+
+    # When winehub is not running, warning card is visible and pill shows Bridge Offline
+    assert not win._winehub_warning_card.isHidden()
+    assert win._winehub_pill.text() == "Telemetry: Bridge Offline"
+
+    # Dismiss warning
+    win._dismiss_winehub_warning()
+    assert win._winehub_warning_card.isHidden()
+
+    # Now simulate winehub becoming active
+    fake_state["winehub_running"] = True
+    win.check_winehub_status()
+    assert win._winehub_warning_card.isHidden()
+    assert "winehub" in win._winehub_pill.text()
+
+
+def test_main_window_tray_options_and_visibility(qapp: QApplication, tmp_path: Path) -> None:
+    from PySide6.QtCore import QSettings
+    from PySide6.QtGui import QCloseEvent
+
+    test_settings = QSettings(str(tmp_path / "test_settings.ini"), QSettings.Format.IniFormat)
+    client = IpcClient(socket_path="/tmp/nonexistent_irffb_test3.sock", reconnect_interval_ms=60000)
+    win = MainWindow(client, settings=test_settings)
+    win.show()
+    pump_events(10)
+
+    assert hasattr(win, "_tray_icon")
+    assert hasattr(win, "_min_to_tray_cb")
+    assert hasattr(win, "_start_in_tray_cb")
+
+    # Verify initial checkbox defaults and settings
+    assert win.minimize_to_tray_enabled() is True
+    assert win.start_in_tray_enabled() is False
+
+    # Toggle "Start in tray" checkbox -> updates QSettings and tray action
+    win._start_in_tray_cb.setChecked(True)
+    assert win.start_in_tray_enabled() is True
+    assert win._tray_start_in_tray_action.isChecked() is True
+
+    # Toggle from tray menu action -> updates checkbox
+    win._tray_min_to_tray_action.setChecked(False)
+    assert win.minimize_to_tray_enabled() is False
+    assert win._min_to_tray_cb.isChecked() is False
+
+    # CloseEvent when minimize_to_tray is disabled -> should accept
+    evt = QCloseEvent()
+    win.closeEvent(evt)
+    assert evt.isAccepted() is True
+
+    # Re-enable minimize_to_tray
+    win._min_to_tray_cb.setChecked(True)
+    assert win.minimize_to_tray_enabled() is True
+
+    # CloseEvent when minimize_to_tray is enabled -> should ignore and hide
+    evt2 = QCloseEvent()
+    win.closeEvent(evt2)
+    assert evt2.isAccepted() is False
+    assert win.isHidden() is True
+
+    # Toggle window visibility from tray
+    win.toggle_window_visibility()
+    assert not win.isHidden()
+
+    win.toggle_window_visibility()
+    assert win.isHidden()
+
+    # Quit application explicitly
+    win.quit_application()
+    assert win._force_quit is True
+
+
+def test_gui_main_cli_args() -> None:
+    from main import parse_args
+
+    # Default
+    args = parse_args([])
+    assert args.start_in_tray is False
+    assert args.no_tray is False
+
+    # -m / --tray / --minimized
+    args_m = parse_args(["-m"])
+    assert args_m.start_in_tray is True
+
+    args_tray = parse_args(["--tray"])
+    assert args_tray.start_in_tray is True
+
+    args_min = parse_args(["--minimized"])
+    assert args_min.start_in_tray is True
+
+    # --no-tray
+    args_no = parse_args(["--no-tray"])
+    assert args_no.no_tray is True

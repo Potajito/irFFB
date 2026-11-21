@@ -65,10 +65,10 @@ std::string UinputWheel::resolveEventPath(const std::string& sysname)
 
 bool UinputWheel::create()
 {
-    return create(Config{});
+    return create(Config{}, -1);
 }
 
-bool UinputWheel::create(const Config& config)
+bool UinputWheel::create(const Config& config, int source_fd)
 {
     destroy();
 
@@ -91,15 +91,40 @@ bool UinputWheel::create(const Config& config)
     if (::ioctl(fd_, UI_SET_EVBIT, EV_KEY) < 0) return fail("UI_SET_EVBIT(EV_KEY)");
     if (::ioctl(fd_, UI_SET_EVBIT, EV_FF) < 0) return fail("UI_SET_EVBIT(EV_FF)");
 
-    // Steering axis (ABS_X) + joystick/wheel buttons so udev sets ID_INPUT_JOYSTICK=1
-    // (which grants :uaccess: ACLs on /dev/input/eventX and enables SDL2/Wine joystick detection)
+    // Steering axis (ABS_X)
     if (::ioctl(fd_, UI_SET_ABSBIT, ABS_X) < 0) return fail("UI_SET_ABSBIT(ABS_X)");
-    if (::ioctl(fd_, UI_SET_KEYBIT, BTN_JOYSTICK) < 0) return fail("UI_SET_KEYBIT(BTN_JOYSTICK)");
-    if (::ioctl(fd_, UI_SET_KEYBIT, BTN_THUMB) < 0) return fail("UI_SET_KEYBIT(BTN_THUMB)");
-    if (::ioctl(fd_, UI_SET_KEYBIT, BTN_TOP) < 0) return fail("UI_SET_KEYBIT(BTN_TOP)");
-    if (::ioctl(fd_, UI_SET_KEYBIT, BTN_TOP2) < 0) return fail("UI_SET_KEYBIT(BTN_TOP2)");
-    if (::ioctl(fd_, UI_SET_KEYBIT, BTN_GEAR_DOWN) < 0) return fail("UI_SET_KEYBIT(BTN_GEAR_DOWN)");
-    if (::ioctl(fd_, UI_SET_KEYBIT, BTN_GEAR_UP) < 0) return fail("UI_SET_KEYBIT(BTN_GEAR_UP)");
+
+    // D-Pad Hat axes
+    if (::ioctl(fd_, UI_SET_ABSBIT, ABS_HAT0X) < 0) return fail("UI_SET_ABSBIT(ABS_HAT0X)");
+    if (::ioctl(fd_, UI_SET_ABSBIT, ABS_HAT0Y) < 0) return fail("UI_SET_ABSBIT(ABS_HAT0Y)");
+
+    // Clone button bits from source physical device if provided
+    if (source_fd >= 0) {
+        uint8_t key_bits[(KEY_MAX + 7) / 8]{};
+        if (::ioctl(source_fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) >= 0) {
+            for (int code = 0; code <= KEY_MAX; ++code) {
+                // IMPORTANT: NEVER register BTN_GAMEPAD (0x130..0x13f / BTN_SOUTH..BTN_THUMBR) on a steering wheel!
+                // Wine's winebus.sys and Steam-runtime use BTN_GAMEPAD to classify devices as
+                // XInput gamepads (WINEXINPUT), which strips DirectInput steering wheel support!
+                if (code >= BTN_GAMEPAD && code <= BTN_THUMBR) {
+                    continue;
+                }
+                if ((key_bits[code / 8] >> (code % 8)) & 1) {
+                    ::ioctl(fd_, UI_SET_KEYBIT, code);
+                }
+            }
+        }
+    }
+
+    // Always ensure standard joystick and wheel buttons are registered (never gamepad buttons)
+    for (int code = BTN_JOYSTICK; code <= BTN_JOYSTICK + 15; ++code) {
+        ::ioctl(fd_, UI_SET_KEYBIT, code);
+    }
+    ::ioctl(fd_, UI_SET_KEYBIT, BTN_GEAR_DOWN);
+    ::ioctl(fd_, UI_SET_KEYBIT, BTN_GEAR_UP);
+    for (int code = BTN_TRIGGER_HAPPY1; code <= BTN_TRIGGER_HAPPY16; ++code) {
+        ::ioctl(fd_, UI_SET_KEYBIT, code);
+    }
 
     // Force feedback capabilities
     if (::ioctl(fd_, UI_SET_FFBIT, FF_CONSTANT) < 0) return fail("UI_SET_FFBIT(FF_CONSTANT)");
@@ -114,6 +139,41 @@ bool UinputWheel::create(const Config& config)
     abs_setup.absinfo.flat = 0;
     abs_setup.absinfo.resolution = 0;
     if (::ioctl(fd_, UI_ABS_SETUP, &abs_setup) < 0) return fail("UI_ABS_SETUP(ABS_X)");
+
+    struct uinput_abs_setup hat_setup {};
+    hat_setup.absinfo.minimum = -1;
+    hat_setup.absinfo.maximum = 1;
+    hat_setup.absinfo.fuzz = 0;
+    hat_setup.absinfo.flat = 0;
+    hat_setup.absinfo.resolution = 0;
+
+    hat_setup.code = ABS_HAT0X;
+    if (::ioctl(fd_, UI_ABS_SETUP, &hat_setup) < 0) return fail("UI_ABS_SETUP(ABS_HAT0X)");
+    hat_setup.code = ABS_HAT0Y;
+    if (::ioctl(fd_, UI_ABS_SETUP, &hat_setup) < 0) return fail("UI_ABS_SETUP(ABS_HAT0Y)");
+
+    // Clone additional ABS axes (e.g. throttle, brake, clutch) from source device if provided
+    if (source_fd >= 0) {
+        uint8_t abs_bits[(ABS_MAX + 7) / 8]{};
+        if (::ioctl(source_fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) >= 0) {
+            for (int code = 0; code <= ABS_MAX; ++code) {
+                if (code == ABS_X || code == ABS_HAT0X || code == ABS_HAT0Y) {
+                    continue; // Already configured with custom ranges above
+                }
+                if ((abs_bits[code / 8] >> (code % 8)) & 1) {
+                    struct input_absinfo src_info {};
+                    if (::ioctl(source_fd, EVIOCGABS(code), &src_info) >= 0) {
+                        if (::ioctl(fd_, UI_SET_ABSBIT, code) >= 0) {
+                            struct uinput_abs_setup extra_abs {};
+                            extra_abs.code = static_cast<uint16_t>(code);
+                            extra_abs.absinfo = src_info;
+                            ::ioctl(fd_, UI_ABS_SETUP, &extra_abs);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     struct uinput_setup setup {};
     setup.id.bustype = BUS_USB;
@@ -151,12 +211,33 @@ void UinputWheel::destroy()
     }
 }
 
-bool UinputWheel::sendSteering(int32_t value)
+bool UinputWheel::sendEvents(const struct input_event* events, size_t count)
 {
-    if (fd_ < 0) {
+    if (fd_ < 0 || !events || count == 0) {
         return false;
     }
+    std::lock_guard<std::mutex> lk(write_mtx_);
+    const size_t total_bytes = count * sizeof(struct input_event);
+    const ssize_t n = ::write(fd_, events, total_bytes);
+    return n == static_cast<ssize_t>(total_bytes);
+}
 
+bool UinputWheel::sendEvent(uint16_t type, uint16_t code, int32_t value)
+{
+    struct input_event ev{};
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    return sendEvents(&ev, 1);
+}
+
+bool UinputWheel::sendSyn()
+{
+    return sendEvent(EV_SYN, SYN_REPORT, 0);
+}
+
+bool UinputWheel::sendSteering(int32_t value)
+{
     struct input_event events[2]{};
     events[0].type = EV_ABS;
     events[0].code = ABS_X;
@@ -166,8 +247,7 @@ bool UinputWheel::sendSteering(int32_t value)
     events[1].code = SYN_REPORT;
     events[1].value = 0;
 
-    const ssize_t n = ::write(fd_, events, sizeof(events));
-    return n == static_cast<ssize_t>(sizeof(events));
+    return sendEvents(events, 2);
 }
 
 void UinputWheel::recomputeCurrentForce()

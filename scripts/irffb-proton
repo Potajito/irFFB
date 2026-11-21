@@ -7,6 +7,8 @@ DRY_RUN=0
 VIRTUAL_ONLY=0
 REQUIRE_VIRTUAL=0
 DISABLE_HIDRAW=0
+USE_BWRAP=1
+USE_WINECARTE=0
 HIDE_NAMES=()
 
 usage() {
@@ -14,8 +16,13 @@ usage() {
 Usage: irffb-proton [OPTIONS] [--] COMMAND [ARGS...]
 
 Resolve the irFFB Virtual Wheel /dev/input/event* node and launch a Proton/Wine
-command (such as Steam's %command%) with SDL_JOYSTICK_DEVICE configured so
-iRacing does not double-drive the physical wheel.
+command (such as Steam's %command%) with proper device isolation and telemetry
+bridging:
+  - Hides physical wheels from Proton using SDL_GAMECONTROLLER_IGNORE_DEVICES
+    and bubblewrap (/dev/null masking on event, js, and hidraw nodes).
+  - Restricts SDL_JOYSTICK_DEVICE to avoid double-force feedback.
+  - Automatically chains winecarte-run if installed to mirror telemetry to
+    /dev/shm/irsdk_mirror for SOP and understeer cues.
 
 Options:
   --print-env         Print the resolved environment and exit (no command run)
@@ -24,6 +31,8 @@ Options:
   --hide-name NAME    Exclude input devices whose name contains NAME (repeatable)
   --require-virtual   Exit non-zero if irFFB Virtual Wheel is not found
   --disable-hidraw    Also export PROTON_ENABLE_HIDRAW=0
+  --no-bwrap          Do not use bubblewrap to mask hidden device nodes
+  --no-winecarte      Do not auto-chain winecarte-run even if available
   -h, --help          Show this help
 
 Configuration:
@@ -60,6 +69,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --disable-hidraw)
             DISABLE_HIDRAW=1
+            shift
+            ;;
+        --no-bwrap)
+            USE_BWRAP=0
+            shift
+            ;;
+        --no-winecarte)
+            USE_WINECARTE=0
             shift
             ;;
         -h|--help)
@@ -101,6 +118,8 @@ is_joystick_event() {
 
 VIRTUAL_NODE=""
 ALLOWED_NODES=()
+MASKED_NODES=()
+IGNORED_VID_PIDS=()
 
 for sys_ev in /sys/class/input/event*; do
     [[ -e "$sys_ev" ]] || continue
@@ -119,14 +138,6 @@ for sys_ev in /sys/class/input/event*; do
         continue
     fi
 
-    if [[ "$VIRTUAL_ONLY" -eq 1 ]]; then
-        continue
-    fi
-
-    if ! is_joystick_event "$dev_node"; then
-        continue
-    fi
-
     hidden=0
     dev_label_lower="${dev_label,,}"
     for pat in "${HIDE_NAMES[@]}"; do
@@ -137,9 +148,54 @@ for sys_ev in /sys/class/input/event*; do
         fi
     done
 
-    if [[ "$hidden" -eq 0 ]]; then
-        ALLOWED_NODES+=("$dev_node")
+    if [[ "$hidden" -eq 1 ]]; then
+        # Collect nodes to mask via bwrap
+        MASKED_NODES+=("$dev_node")
+
+        # Resolve joystick legacy /dev/input/js* node
+        for js in "${sys_ev}/device"/js*; do
+            if [[ -e "$js" ]]; then
+                MASKED_NODES+=("/dev/input/$(basename "$js")")
+            fi
+        done
+
+        # Resolve hidraw node
+        dev_dir="$(readlink -f "${sys_ev}/device" 2>/dev/null || true)"
+        if [[ -n "$dev_dir" ]]; then
+            for hr in "$dev_dir"/hidraw/hidraw* "$dev_dir"/device/hidraw/hidraw*; do
+                if [[ -e "$hr" ]]; then
+                    MASKED_NODES+=("/dev/$(basename "$hr")")
+                fi
+            done
+        fi
+
+        # Resolve USB VID/PID for Proton's winebus SDL_GAMECONTROLLER_IGNORE_DEVICES
+        vid=""
+        pid=""
+        if [[ -r "${sys_ev}/device/id/vendor" ]]; then
+            vid="$(<"${sys_ev}/device/id/vendor")"
+        fi
+        if [[ -r "${sys_ev}/device/id/product" ]]; then
+            pid="$(<"${sys_ev}/device/id/product")"
+        fi
+        if [[ -n "$vid" && -n "$pid" ]]; then
+            formatted="$(printf "0x%04x/0x%04x" "0x$vid" "0x$pid" 2>/dev/null || true)"
+            if [[ -n "$formatted" ]]; then
+                IGNORED_VID_PIDS+=("$formatted")
+            fi
+        fi
+        continue
     fi
+
+    if [[ "$VIRTUAL_ONLY" -eq 1 ]]; then
+        continue
+    fi
+
+    if ! is_joystick_event "$dev_node"; then
+        continue
+    fi
+
+    ALLOWED_NODES+=("$dev_node")
 done
 
 if [[ -z "$VIRTUAL_NODE" ]]; then
@@ -147,37 +203,120 @@ if [[ -z "$VIRTUAL_NODE" ]]; then
     if [[ "$REQUIRE_VIRTUAL" -eq 1 ]]; then
         exit 1
     fi
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        echo "SDL_JOYSTICK_DEVICE="
-        exit 0
-    fi
-    if [[ $# -eq 0 ]]; then
-        echo "irffb-proton: no command specified." >&2
-        exit 1
-    fi
-    exec "$@"
 fi
 
+# Deduplicate masked nodes and ignored IDs
+if [[ ${#MASKED_NODES[@]} -gt 0 ]]; then
+    readarray -t MASKED_NODES < <(printf '%s\n' "${MASKED_NODES[@]}" | sort -u)
+fi
+if [[ ${#IGNORED_VID_PIDS[@]} -gt 0 ]]; then
+    readarray -t IGNORED_VID_PIDS < <(printf '%s\n' "${IGNORED_VID_PIDS[@]}" | sort -u)
+fi
+
+# Build SDL_JOYSTICK_DEVICE list (ensuring virtual wheel is first/primary)
 SDL_LIST=""
-if [[ "$VIRTUAL_ONLY" -eq 1 || ${#HIDE_NAMES[@]} -eq 0 ]]; then
-    # Default to virtual wheel only if no specific physical device patterns were provided
-    # so we never accidentally expose the physical wheel to iRacing.
-    if [[ "$VIRTUAL_ONLY" -eq 1 ]]; then
+if [[ -n "$VIRTUAL_NODE" ]]; then
+    if [[ "$VIRTUAL_ONLY" -eq 1 || ${#HIDE_NAMES[@]} -eq 0 ]]; then
         SDL_LIST="$VIRTUAL_NODE"
     else
-        # No hide-name configured; pass virtual wheel only to stay safe against double-FFB
-        SDL_LIST="$VIRTUAL_NODE"
+        other_allowed=()
+        for node in "${ALLOWED_NODES[@]}"; do
+            [[ "$node" == "$VIRTUAL_NODE" ]] && continue
+            other_allowed+=("$node")
+        done
+        if [[ ${#other_allowed[@]} -gt 0 ]]; then
+            SDL_LIST="${VIRTUAL_NODE}:$(IFS=:; echo "${other_allowed[*]}")"
+        else
+            SDL_LIST="$VIRTUAL_NODE"
+        fi
     fi
-else
-    SDL_LIST="$(IFS=:; echo "${ALLOWED_NODES[*]}")"
 fi
 
+# Build SDL_GAMECONTROLLER_IGNORE_DEVICES
+if [[ ${#IGNORED_VID_PIDS[@]} -gt 0 ]]; then
+    ignored_joined="$(IFS=,; echo "${IGNORED_VID_PIDS[*]}")"
+    if [[ -n "${SDL_GAMECONTROLLER_IGNORE_DEVICES:-}" ]]; then
+        export SDL_GAMECONTROLLER_IGNORE_DEVICES="${SDL_GAMECONTROLLER_IGNORE_DEVICES},${ignored_joined}"
+    else
+        export SDL_GAMECONTROLLER_IGNORE_DEVICES="${ignored_joined}"
+    fi
+fi
+
+if [[ -n "$SDL_LIST" ]]; then
+    export SDL_JOYSTICK_DEVICE="$SDL_LIST"
+fi
+
+if [[ "$DISABLE_HIDRAW" -eq 1 ]]; then
+    export PROTON_ENABLE_HIDRAW=0
+fi
+
+# Locate winecarte-run if auto-chaining is desired
+WINECARTE_CMD=()
+WINECARTE_BIN=""
+if [[ "$USE_WINECARTE" -eq 1 && $# -gt 0 ]]; then
+    has_winecarte=0
+    for arg in "$@"; do
+        if [[ "$arg" == *"winecarte-run"* ]]; then
+            has_winecarte=1
+            break
+        fi
+    done
+
+    if [[ "$has_winecarte" -eq 0 ]]; then
+        for candidate in \
+            "$(command -v winecarte-run 2>/dev/null || true)" \
+            "${HOME}/.local/bin/winecarte-run" \
+            "/home/pablo/.local/bin/winecarte-run" \
+            "/var/mnt/crucial/winecarte/target/release/winecarte-run"; do
+            if [[ -n "$candidate" && -x "$candidate" ]]; then
+                WINECARTE_BIN="$candidate"
+                break
+            fi
+        done
+
+        if [[ -n "$WINECARTE_BIN" ]]; then
+            WINECARTE_CMD=("$WINECARTE_BIN")
+
+            if [[ -z "${WINECARTE_WINE2LINUX_EXE:-}" ]]; then
+                for w2l in \
+                    "$(dirname "$WINECARTE_BIN")/wine2linux.exe" \
+                    "${HOME}/.local/bin/wine2linux.exe" \
+                    "/home/pablo/.local/bin/wine2linux.exe" \
+                    "/var/mnt/crucial/winecarte/target/x86_64-pc-windows-gnu/release/wine2linux.exe"; do
+                    if [[ -f "$w2l" ]]; then
+                        export WINECARTE_WINE2LINUX_EXE="$w2l"
+                        break
+                    fi
+                done
+            fi
+        fi
+    fi
+fi
+
+# Build bwrap masking arguments if bwrap is available and nodes were found
+BWRAP_CMD=()
+if [[ "$USE_BWRAP" -eq 1 && ${#MASKED_NODES[@]} -gt 0 ]] && command -v bwrap >/dev/null 2>&1; then
+    BWRAP_CMD=(bwrap --dev-bind / /)
+    for node in "${MASKED_NODES[@]}"; do
+        if [[ -e "$node" ]]; then
+            BWRAP_CMD+=(--bind /dev/null "$node")
+        fi
+    done
+fi
+
+FINAL_CMD=("${BWRAP_CMD[@]}" "${WINECARTE_CMD[@]}" "$@")
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "VIRTUAL_WHEEL=${VIRTUAL_NODE}"
-    echo "SDL_JOYSTICK_DEVICE=${SDL_LIST}"
+    echo "VIRTUAL_WHEEL=${VIRTUAL_NODE:-<none>}"
+    echo "SDL_JOYSTICK_DEVICE=${SDL_LIST:-<none>}"
+    echo "SDL_GAMECONTROLLER_IGNORE_DEVICES=${SDL_GAMECONTROLLER_IGNORE_DEVICES:-<none>}"
+    echo "MASKED_NODES=${MASKED_NODES[*]:-<none>}"
+    echo "WINECARTE_BIN=${WINECARTE_BIN:-<none>}"
+    echo "WINECARTE_WINE2LINUX_EXE=${WINECARTE_WINE2LINUX_EXE:-<none>}"
     if [[ "$DISABLE_HIDRAW" -eq 1 ]]; then
         echo "PROTON_ENABLE_HIDRAW=0"
     fi
+    echo "FINAL_COMMAND=${FINAL_CMD[*]}"
     exit 0
 fi
 
@@ -186,9 +325,4 @@ if [[ $# -eq 0 ]]; then
     exit 1
 fi
 
-export SDL_JOYSTICK_DEVICE="$SDL_LIST"
-if [[ "$DISABLE_HIDRAW" -eq 1 ]]; then
-    export PROTON_ENABLE_HIDRAW=0
-fi
-
-exec "$@"
+exec "${FINAL_CMD[@]}"

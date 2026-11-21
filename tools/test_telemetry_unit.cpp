@@ -3,11 +3,13 @@
 #include "telemetry/yaml_parser.h"
 
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -256,6 +258,16 @@ void testIrsdkMirrorPollingAndVars()
     shm.flush();
     assert(!mirror.isConnected());
     assert(!mirror.pollNewData(row, &tick));
+
+    // Telemetry tick timeout behavior
+    hdr->status = irsdk_stConnected;
+    hdr->varBuf[0].tickCount = 3;
+    shm.flush();
+    assert(mirror.pollNewData(row, &tick));
+    assert(mirror.isConnected(1000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(!mirror.isConnected(2)); // Timed out with 2ms timeout
+    assert(mirror.isConnected(1000)); // Still alive within 1000ms timeout
 
     // Out-of-bounds sessionInfoOffset must safely return nullptr.
     hdr->status = irsdk_stConnected;

@@ -70,10 +70,17 @@ fi
 mkdir -p "${CMAKE_DIR}" "${TOOLS_DIR}" "${PYI_DIR}" "${DIST_DIR}"
 
 echo "[appimage] 1/5 Building irffbd (Release, portable x86_64)..."
-cmake -S "${ROOT_DIR}" -B "${CMAKE_DIR}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DIRFFB_PORTABLE=ON
-cmake --build "${CMAKE_DIR}" --target irffbd -j"$(nproc)"
+if command -v cmake >/dev/null 2>&1; then
+    cmake -S "${ROOT_DIR}" -B "${CMAKE_DIR}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DIRFFB_PORTABLE=ON
+    cmake --build "${CMAKE_DIR}" --target irffbd -j"$(nproc)"
+elif [[ -x "${CMAKE_DIR}/irffbd" ]]; then
+    echo "[appimage] cmake not found on host, using existing ${CMAKE_DIR}/irffbd"
+else
+    echo "Error: cmake not found and ${CMAKE_DIR}/irffbd does not exist." >&2
+    exit 1
+fi
 
 echo "[appimage] 2/5 Ensuring uv is available..."
 if command -v uv >/dev/null 2>&1; then

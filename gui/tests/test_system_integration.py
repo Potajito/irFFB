@@ -19,7 +19,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from system_integration import SystemIntegrationManager, VIRTUAL_WHEEL_NAME
-from ui.system_setup import SystemSetupDialog
+from ui.system_setup import IracingGuideDialog, SystemSetupDialog
 
 
 @pytest.fixture(scope="session")
@@ -156,6 +156,77 @@ def test_proton_helper_install_list_and_remove(tmp_path: Path, monkeypatch: pyte
     assert not mgr.hidden_devices_path.exists()
 
 
+def test_winehub_service_lifecycle_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("system_integration.shutil.which", lambda name: f"/usr/bin/{name}")
+    winehub_bin = tmp_path / "bin" / "winehub"
+    winehub_bin.parent.mkdir(parents=True)
+    winehub_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    winehub_bin.chmod(0o755)
+
+    wine2linux_bin = tmp_path / "bin" / "wine2linux.exe"
+    wine2linux_bin.write_text("MZ\n", encoding="utf-8")
+
+    prefix_dir = tmp_path / "pfx"
+    prefix_dir.mkdir(parents=True)
+
+    state = {"enabled": False, "active": False}
+
+    def fake_runner(cmd):
+        if cmd[:2] == ["systemctl", "--user"]:
+            action = cmd[2]
+            if action == "enable":
+                state["enabled"] = True
+                state["active"] = True
+            elif action == "disable":
+                state["enabled"] = False
+                state["active"] = False
+            elif action == "start":
+                state["active"] = True
+            elif action == "stop":
+                state["active"] = False
+            elif action == "is-enabled":
+                return subprocess.CompletedProcess(cmd, 0 if state["enabled"] else 1, stdout="", stderr="")
+            elif action == "is-active":
+                return subprocess.CompletedProcess(cmd, 0 if state["active"] else 3, stdout="", stderr="")
+        elif cmd[0] == "pgrep":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    mgr = SystemIntegrationManager(
+        home_dir=tmp_path,
+        config_dir=tmp_path / ".config",
+        winehub_bin_path=winehub_bin,
+        wine2linux_bin_path=wine2linux_bin,
+        wine_prefix_path=prefix_dir,
+        runner=fake_runner,
+    )
+
+    st = mgr.get_winehub_status()
+    assert st.winehub_installed
+    assert st.winehub_bin == winehub_bin
+    assert st.wine2linux_bin == wine2linux_bin
+    assert not st.service_installed
+    assert not st.process_running
+
+    res = mgr.install_winehub_service()
+    assert res.ok
+    assert mgr.winehub_service_path.is_file()
+    content = mgr.winehub_service_path.read_text(encoding="utf-8")
+    assert f"ExecStart={winehub_bin} --prefix {prefix_dir}" in content
+    assert f"Environment=WINECARTE_WINE2LINUX_EXE={wine2linux_bin}" in content
+
+    st_after = mgr.get_winehub_status()
+    assert st_after.service_installed and st_after.service_enabled and st_after.service_active
+    assert st_after.process_running
+
+    assert mgr.toggle_winehub_service(start=False).ok
+    assert not mgr.get_winehub_status().service_active
+
+    assert mgr.remove_winehub_service().ok
+    assert not mgr.winehub_service_path.exists()
+    assert not mgr.get_winehub_status().service_installed
+
+
 def test_system_setup_dialog_ui_and_revert(qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("system_integration.shutil.which", lambda name: f"/usr/bin/{name}")
 
@@ -186,4 +257,16 @@ def test_system_setup_dialog_ui_and_revert(qapp: QApplication, tmp_path: Path, m
 
     dlg._proton_remove_btn.click()
     assert not mgr.proton_helper_path.exists()
+
+    # Verify Winehub telemetry card presence
+    assert hasattr(dlg, "_winehub_install_btn")
+    assert hasattr(dlg, "_winehub_pill")
+    assert hasattr(dlg, "_winehub_paths_label")
+
+    # Verify iRacing guide button and dialog
+    assert hasattr(dlg, "_iracing_guide_btn")
+    guide_dlg = IracingGuideDialog(dlg)
+    assert "iRacing" in guide_dlg.windowTitle()
+    guide_dlg.close()
+
     dlg.close()

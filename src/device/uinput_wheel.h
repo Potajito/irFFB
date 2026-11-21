@@ -3,7 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
+
+struct input_event;
 
 namespace irffb {
 
@@ -25,7 +28,7 @@ public:
     {
         std::string name = "irFFB Virtual Wheel";
         uint16_t vendor_id = 0x1209;
-        uint16_t product_id = 0x4646;
+        uint16_t product_id = 0xffb0;
         uint16_t version = 0x0100;
         int32_t abs_min = -32768;
         int32_t abs_max = 32767;
@@ -42,7 +45,7 @@ public:
     UinputWheel& operator=(const UinputWheel&) = delete;
 
     bool create();
-    bool create(const Config& config);
+    bool create(const Config& config, int source_fd = -1);
     void destroy();
 
     bool isOpen() const { return fd_ >= 0; }
@@ -51,6 +54,9 @@ public:
     const std::string& eventDevicePath() const { return event_path_; }
 
     bool sendSteering(int32_t value);
+    bool sendEvent(uint16_t type, uint16_t code, int32_t value);
+    bool sendEvents(const struct input_event* events, size_t count);
+    bool sendSyn();
 
     int pollEvents(int timeout_ms,
                    const PacketCallback& on_packet = nullptr,
@@ -86,6 +92,7 @@ private:
     EffectSlot slots_[kMaxEffects]{};
     int32_t current_force_ = 0;
     uint16_t gain_ = 0xFFFF;
+    mutable std::mutex write_mtx_;
 };
 
 } // namespace irffb

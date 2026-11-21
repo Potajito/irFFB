@@ -43,6 +43,7 @@ bool IrsdkMirror::open(const char* path)
     mapped_ = static_cast<const char*>(ptr);
     mapped_size_ = size;
     last_tick_count_ = -1;
+    last_tick_time_ = {};
     return true;
 }
 
@@ -58,6 +59,7 @@ void IrsdkMirror::close()
         fd_ = -1;
     }
     last_tick_count_ = -1;
+    last_tick_time_ = {};
 }
 
 const irsdk_header* IrsdkMirror::getHeader() const
@@ -68,13 +70,21 @@ const irsdk_header* IrsdkMirror::getHeader() const
     return reinterpret_cast<const irsdk_header*>(mapped_);
 }
 
-bool IrsdkMirror::isConnected() const
+bool IrsdkMirror::isConnected(int timeout_ms) const
 {
     const irsdk_header* hdr = getHeader();
-    if (!hdr) {
+    if (!hdr || !(hdr->status & irsdk_stConnected)) {
         return false;
     }
-    return (hdr->status & irsdk_stConnected) != 0;
+    if (last_tick_time_ != std::chrono::steady_clock::time_point{}) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tick_time_).count();
+        if (elapsed > timeout_ms) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool IrsdkMirror::pollNewData(std::vector<char>& out_buf, int32_t* out_tick)
@@ -82,6 +92,7 @@ bool IrsdkMirror::pollNewData(std::vector<char>& out_buf, int32_t* out_tick)
     const irsdk_header* hdr = getHeader();
     if (!hdr || !(hdr->status & irsdk_stConnected)) {
         last_tick_count_ = -1;
+        last_tick_time_ = {};
         return false;
     }
 
@@ -119,6 +130,7 @@ bool IrsdkMirror::pollNewData(std::vector<char>& out_buf, int32_t* out_tick)
         std::memcpy(out_buf.data(), mapped_ + offset, len);
         if (cur_tick == hdr->varBuf[latest].tickCount) {
             last_tick_count_ = cur_tick;
+            last_tick_time_ = std::chrono::steady_clock::now();
             if (out_tick) {
                 *out_tick = cur_tick;
             }

@@ -24,6 +24,8 @@ Usage:
 
 GUI options:
   -s, --socket PATH   UNIX domain socket path for irffbd
+  -m, --tray          Start minimized directly to system tray
+  --no-tray           Force main window to open on launch
 
 Daemon options:
   Run with --daemon --help to see all irffbd options.

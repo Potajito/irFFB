@@ -138,11 +138,11 @@ bool EvdevWheel::open(const std::string& path)
     if (::ioctl(fd_, EVIOCGABS(ABS_X), &abs_info) >= 0 && abs_info.maximum > abs_info.minimum) {
         abs_min_ = abs_info.minimum;
         abs_max_ = abs_info.maximum;
-        last_abs_x_ = abs_info.value;
+        last_abs_x_.store(abs_info.value, std::memory_order_relaxed);
     } else {
         abs_min_ = -32768;
         abs_max_ = 32767;
-        last_abs_x_ = 0;
+        last_abs_x_.store(0, std::memory_order_relaxed);
     }
 
     effect_ = ff_effect{};
@@ -187,6 +187,7 @@ void EvdevWheel::close()
     path_.clear();
     name_.clear();
     last_level_ = 0;
+    last_abs_x_.store(0, std::memory_order_relaxed);
 }
 
 bool EvdevWheel::playEffect(int value)
@@ -228,11 +229,11 @@ int32_t EvdevWheel::pollPositionNormalized()
     input_event ev{};
     while (::read(fd_, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
         if (ev.type == EV_ABS && ev.code == ABS_X) {
-            last_abs_x_ = ev.value;
+            last_abs_x_.store(ev.value, std::memory_order_relaxed);
         }
     }
 
-    return normalizeAbsX(last_abs_x_);
+    return normalizeAbsX(last_abs_x_.load(std::memory_order_relaxed));
 }
 
 int32_t EvdevWheel::normalizeAbsX(int32_t raw) const noexcept

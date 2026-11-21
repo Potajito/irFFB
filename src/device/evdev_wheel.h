@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <linux/input.h>
 #include <string>
@@ -49,12 +50,18 @@ public:
     // normalized to [-32768, 32767].
     int32_t pollPositionNormalized();
 
+    // Returns normalized position from cached atomic value (0 syscalls/locks).
+    int32_t getPositionNormalized() const noexcept { return normalizeAbsX(last_abs_x_.load(std::memory_order_relaxed)); }
+
+    // Updates cached raw abs value and normalizes raw abs value.
+    void updateAbsX(int32_t raw) noexcept { last_abs_x_.store(raw, std::memory_order_relaxed); }
+    int32_t normalizeAbsX(int32_t raw) const noexcept;
+
     static int16_t diToEvdev(int32_t force_di) noexcept;
     static int32_t evdevToDi(int32_t force_evdev) noexcept;
 
 private:
     bool playEffect(int value);
-    int32_t normalizeAbsX(int32_t raw) const noexcept;
 
     int fd_ = -1;
     std::string path_;
@@ -63,7 +70,7 @@ private:
     bool effect_uploaded_ = false;
     int32_t abs_min_ = -32768;
     int32_t abs_max_ = 32767;
-    int32_t last_abs_x_ = 0;
+    std::atomic<int32_t> last_abs_x_{0};
     int16_t last_level_ = 0;
 };
 

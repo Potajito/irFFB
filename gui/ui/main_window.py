@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QFrame,
@@ -13,19 +17,22 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QPushButton,
     QRadioButton,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
 from ipc_client import IpcClient
+from system_integration import SystemIntegrationManager
 from ui.meters import LiveTelemetryPanel
 from ui.sliders import SliderSpec, TuningSlider
 from ui.system_setup import SystemSetupDialog
 
 DARK_STYLESHEET = """
-QMainWindow, QWidget#centralWidget {
+QMainWindow, QDialog, QWidget#centralWidget {
     background-color: #12151a;
     color: #e2e8f0;
     font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif;
@@ -42,6 +49,23 @@ QFrame#carBanner {
     background-color: #16202c;
     border: 1px solid #25384d;
     border-radius: 10px;
+}
+
+QFrame#winehubWarning {
+    background-color: #2b1f14;
+    border: 1px solid #78350f;
+    border-radius: 10px;
+}
+
+QLabel#winehubWarnTitle {
+    color: #fbbf24;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QLabel#winehubWarnBody {
+    color: #fde68a;
+    font-size: 12px;
 }
 
 QLabel#appTitle {
@@ -160,7 +184,7 @@ QPushButton#secondaryButton {
     color: #e2e8f0;
     border: 1px solid #343e4d;
     border-radius: 6px;
-    padding: 4px 12px;
+    padding: 4px 10px;
     font-weight: 600;
 }
 
@@ -178,7 +202,66 @@ QRadioButton, QCheckBox {
     spacing: 8px;
     color: #e2e8f0;
 }
+
+QMenu {
+    background-color: #1a1f27;
+    color: #e2e8f0;
+    border: 1px solid #28303d;
+    border-radius: 8px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 6px 20px 6px 24px;
+    border-radius: 4px;
+}
+
+QMenu::item:selected {
+    background-color: #242b36;
+    color: #38bdf8;
+}
+
+QMenu::item:disabled {
+    color: #64748b;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #28303d;
+    margin: 4px 6px;
+}
 """
+
+
+def load_app_icon() -> QIcon:
+    candidates = [
+        Path(__file__).resolve().parent.parent / "irffb.svg",
+        Path(__file__).resolve().parent / "irffb.svg",
+        Path(__file__).resolve().parent.parent.parent / "packaging" / "appimage" / "irffb.svg",
+    ]
+    appdir = os.environ.get("APPDIR")
+    if appdir:
+        candidates.insert(
+            0,
+            Path(appdir) / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "irffb.svg",
+        )
+        candidates.insert(1, Path(appdir) / "irffb.svg")
+
+    for cand in candidates:
+        if cand.is_file():
+            icon = QIcon(str(cand))
+            if not icon.isNull():
+                return icon
+
+    pix = QPixmap(32, 32)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor("#1a1f27"))
+    painter.setPen(QColor("#38bdf8"))
+    painter.drawEllipse(2, 2, 28, 28)
+    painter.end()
+    return QIcon(pix)
 
 FORCE_SLIDER_SPECS: tuple[SliderSpec, ...] = (
     SliderSpec(
@@ -276,16 +359,26 @@ CHASSIS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
 class MainWindow(QMainWindow):
     """Primary control surface for the irffbd Linux FFB daemon."""
 
-    def __init__(self, ipc_client: IpcClient, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        ipc_client: IpcClient,
+        system_integration_manager: SystemIntegrationManager | None = None,
+        settings: QSettings | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._ipc = ipc_client
+        self._mgr = system_integration_manager or SystemIntegrationManager()
+        self._settings = settings or QSettings("irFFB-Linux", "irFFB")
         self._applying_remote = False
         self._active_car = ""
         self._active_evdev_name = ""
         self._sliders: dict[str, TuningSlider] = {}
+        self._warning_dismissed = False
 
         self.setWindowTitle("irFFB — Native Linux Direct Filter")
-        self.setMinimumWidth(740)
+        self.resize(760, 780)
+        self.setMinimumWidth(680)
         self.setStyleSheet(DARK_STYLESHEET)
 
         central = QWidget(self)
@@ -298,6 +391,8 @@ class MainWindow(QMainWindow):
 
         root.addLayout(self._build_header())
         root.addWidget(self._build_car_banner())
+        self._winehub_warning_card = self._build_winehub_warning_card()
+        root.addWidget(self._winehub_warning_card)
         root.addWidget(self._build_mode_card())
         root.addLayout(self._build_sliders_row())
         root.addWidget(self._build_telemetry_card())
@@ -305,15 +400,53 @@ class MainWindow(QMainWindow):
         self._wire_signals()
         self._set_controls_enabled(False)
 
-    def _build_header(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        saved_min_to_tray = self._settings.value("minimize_to_tray", True, type=bool)
+        saved_start_in_tray = self._settings.value("start_in_tray", False, type=bool)
+
+        self._min_to_tray_cb.setChecked(saved_min_to_tray)
+        self._start_in_tray_cb.setChecked(saved_start_in_tray)
+
+        self._min_to_tray_cb.toggled.connect(self._on_min_to_tray_toggled)
+        self._start_in_tray_cb.toggled.connect(self._on_start_in_tray_toggled)
+
+        self._force_quit = False
+        app_icon = load_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
+        self._init_tray_icon()
+
+        self._winehub_timer = QTimer(self)
+        self._winehub_timer.setInterval(3000)
+        self._winehub_timer.timeout.connect(self.check_winehub_status)
+        self._winehub_timer.start()
+        self.check_winehub_status()
+
+    def _build_header(self) -> QVBoxLayout:
+        header = QVBoxLayout()
+        header.setSpacing(8)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
 
         title = QLabel("irFFB Linux", self)
         title.setObjectName("appTitle")
 
+        self._setup_btn = QPushButton("System Setup...", self)
+        self._setup_btn.setObjectName("secondaryButton")
+        self._setup_btn.clicked.connect(self._open_system_setup)
+
+        top_row.addWidget(title)
+        top_row.addStretch(1)
+        top_row.addWidget(self._setup_btn)
+
+        pills_row = QHBoxLayout()
+        pills_row.setSpacing(8)
+
         self._daemon_pill = QLabel("Daemon: Disconnected", self)
         self._daemon_pill.setObjectName("pillWarn")
+
+        self._winehub_pill = QLabel("Telemetry: Checking...", self)
+        self._winehub_pill.setObjectName("pillOff")
 
         self._uinput_pill = QLabel("Virtual Wheel: —", self)
         self._uinput_pill.setObjectName("pillOff")
@@ -321,17 +454,78 @@ class MainWindow(QMainWindow):
         self._evdev_pill = QLabel("Physical Wheel: —", self)
         self._evdev_pill.setObjectName("pillOff")
 
-        self._setup_btn = QPushButton("System Setup...", self)
-        self._setup_btn.setObjectName("secondaryButton")
-        self._setup_btn.clicked.connect(self._open_system_setup)
+        pills_row.addWidget(self._daemon_pill)
+        pills_row.addWidget(self._winehub_pill)
+        pills_row.addStretch(1)
+        pills_row.addWidget(self._uinput_pill)
+        pills_row.addWidget(self._evdev_pill)
 
-        row.addWidget(title)
-        row.addStretch(1)
-        row.addWidget(self._daemon_pill)
-        row.addWidget(self._uinput_pill)
-        row.addWidget(self._evdev_pill)
-        row.addWidget(self._setup_btn)
-        return row
+        header.addLayout(top_row)
+        header.addLayout(pills_row)
+        return header
+
+    def _build_winehub_warning_card(self) -> QFrame:
+        card = QFrame(self)
+        card.setObjectName("winehubWarning")
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(12)
+
+        left = QVBoxLayout()
+        left.setSpacing(3)
+
+        title = QLabel("⚠️ Telemetry Bridge (winehub) Not Running", card)
+        title.setObjectName("winehubWarnTitle")
+
+        desc = QLabel(
+            "Seat-of-Pants oversteer cues, bump textures (use360), and understeer grip falloff "
+            "require winehub to mirror iRacing telemetry into /dev/shm. "
+            "720 Hz direct rack force upsampling continues as normal.",
+            card,
+        )
+        desc.setObjectName("winehubWarnBody")
+        desc.setWordWrap(True)
+
+        left.addWidget(title)
+        left.addWidget(desc)
+        layout.addLayout(left, 1)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+
+        setup_btn = QPushButton("Configure Telemetry...", card)
+        setup_btn.setObjectName("secondaryButton")
+        setup_btn.setToolTip("Open System Setup to configure or install the winehub telemetry bridge service")
+        setup_btn.clicked.connect(self._open_system_setup)
+
+        dismiss_btn = QPushButton("Dismiss", card)
+        dismiss_btn.setObjectName("secondaryButton")
+        dismiss_btn.clicked.connect(self._dismiss_winehub_warning)
+
+        btns.addWidget(setup_btn)
+        btns.addWidget(dismiss_btn)
+        layout.addLayout(btns)
+
+        return card
+
+    def _dismiss_winehub_warning(self) -> None:
+        self._warning_dismissed = True
+        self._winehub_warning_card.setVisible(False)
+
+    def check_winehub_status(self) -> None:
+        wh = self._mgr.get_winehub_status()
+        if wh.service_active:
+            self._set_pill(self._winehub_pill, "Telemetry: winehub (service)", "pillOk")
+            self._winehub_warning_card.setVisible(False)
+        elif wh.process_running:
+            label = "Telemetry: winehub (SimHub)" if wh.running_source == "simhub" else "Telemetry: winehub OK"
+            self._set_pill(self._winehub_pill, label, "pillOk")
+            self._winehub_warning_card.setVisible(False)
+        else:
+            self._set_pill(self._winehub_pill, "Telemetry: Bridge Offline", "pillWarn")
+            if not self._warning_dismissed:
+                self._winehub_warning_card.setVisible(True)
+        self._update_tray_tooltip()
 
     def _build_car_banner(self) -> QFrame:
         card = QFrame(self)
@@ -402,8 +596,26 @@ class MainWindow(QMainWindow):
         opts_row.addWidget(self._reduce_parked_cb)
         opts_row.addStretch(1)
 
+        tray_opts_row = QHBoxLayout()
+        tray_opts_row.setSpacing(20)
+
+        self._min_to_tray_cb = QCheckBox("Minimize to system tray", card)
+        self._min_to_tray_cb.setToolTip(
+            "Keep irFFB running in the background system tray when minimized or closed."
+        )
+
+        self._start_in_tray_cb = QCheckBox("Start minimized to tray", card)
+        self._start_in_tray_cb.setToolTip(
+            "Start irFFB directly in the system tray in the background on launch."
+        )
+
+        tray_opts_row.addWidget(self._min_to_tray_cb)
+        tray_opts_row.addWidget(self._start_in_tray_cb)
+        tray_opts_row.addStretch(1)
+
         outer.addLayout(mode_row)
         outer.addLayout(opts_row)
+        outer.addLayout(tray_opts_row)
         return card
 
     def _build_sliders_row(self) -> QHBoxLayout:
@@ -489,6 +701,7 @@ class MainWindow(QMainWindow):
             self._set_pill(self._evdev_pill, "Physical Wheel: —", "pillOff")
             self._set_pill(self._track_pill, "Waiting for Daemon", "pillOff")
             self._telemetry_panel.clear_telemetry()
+        self._update_tray_tooltip()
 
     def _on_status_received(self, status: dict[str, Any]) -> None:
         uinput_ready = bool(status.get("uinput_ready", False))
@@ -505,9 +718,13 @@ class MainWindow(QMainWindow):
         self._active_evdev_name = evdev_name
         if evdev_ready:
             label = evdev_name or evdev_path or "Ready"
-            self._set_pill(self._evdev_pill, f"Wheel: {label}", "pillOk")
+            self._evdev_pill.setToolTip(f"Physical Wheel: {label} ({evdev_path})")
+            display_label = label if len(label) <= 28 else label[:25] + "..."
+            self._set_pill(self._evdev_pill, f"Wheel: {display_label}", "pillOk")
         else:
             self._set_pill(self._evdev_pill, "Wheel: Virtual-Only", "pillOff")
+            self._evdev_pill.setToolTip("No physical wheel detected (Virtual wheel only)")
+        self._update_tray_tooltip()
 
     def _on_settings_received(self, settings: dict[str, Any]) -> None:
         self._applying_remote = True
@@ -545,6 +762,7 @@ class MainWindow(QMainWindow):
             self._set_pill(self._track_pill, "On Track", "pillOk")
         else:
             self._set_pill(self._track_pill, "In Pits / Menu", "pillWarn")
+        self._update_tray_tooltip()
 
     def _update_car_banner(self, car: str) -> None:
         if car:
@@ -575,12 +793,174 @@ class MainWindow(QMainWindow):
 
     def _open_system_setup(self) -> None:
         dlg = SystemSetupDialog(
+            manager=self._mgr,
             active_physical_wheel=self._active_evdev_name,
             parent=self,
         )
         dlg.exec()
+        self.check_winehub_status()
 
     def _on_reduce_parked_toggled(self, checked: bool) -> None:
         if self._applying_remote:
             return
         self._ipc.send_settings({"reduce_when_parked": bool(checked)})
+
+    def _init_tray_icon(self) -> None:
+        icon = load_app_icon()
+        self._tray_icon = QSystemTrayIcon(icon, self)
+
+        self._tray_menu = QMenu(self)
+        self._tray_menu.setStyleSheet(DARK_STYLESHEET)
+
+        self._tray_status_action = self._tray_menu.addAction("irFFB: Initializing...")
+        self._tray_status_action.setEnabled(False)
+
+        self._tray_telemetry_action = self._tray_menu.addAction("Telemetry: Checking...")
+        self._tray_telemetry_action.setEnabled(False)
+
+        self._tray_menu.addSeparator()
+
+        self._tray_toggle_action = self._tray_menu.addAction("Hide irFFB")
+        self._tray_toggle_action.triggered.connect(self.toggle_window_visibility)
+
+        self._tray_menu.addSeparator()
+
+        self._tray_min_to_tray_action = self._tray_menu.addAction("Minimize to Tray")
+        self._tray_min_to_tray_action.setCheckable(True)
+        self._tray_min_to_tray_action.setChecked(self._min_to_tray_cb.isChecked())
+        self._tray_min_to_tray_action.toggled.connect(self._min_to_tray_cb.setChecked)
+
+        self._tray_start_in_tray_action = self._tray_menu.addAction("Start in Tray")
+        self._tray_start_in_tray_action.setCheckable(True)
+        self._tray_start_in_tray_action.setChecked(self._start_in_tray_cb.isChecked())
+        self._tray_start_in_tray_action.toggled.connect(self._start_in_tray_cb.setChecked)
+
+        self._tray_menu.addSeparator()
+
+        setup_action = self._tray_menu.addAction("System Setup...")
+        setup_action.triggered.connect(self._open_system_setup)
+
+        self._tray_menu.addSeparator()
+
+        quit_action = self._tray_menu.addAction("Quit irFFB")
+        quit_action.triggered.connect(self.quit_application)
+
+        self._tray_icon.setContextMenu(self._tray_menu)
+        self._tray_icon.activated.connect(self._on_tray_activated)
+
+        if not QSystemTrayIcon.isSystemTrayAvailable() and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            hint = (
+                "System tray is not detected on your desktop.\n"
+                "(On GNOME, install the 'AppIndicator and KStatusNotifierItem Support' extension)."
+            )
+            self._min_to_tray_cb.setToolTip(hint)
+            self._start_in_tray_cb.setToolTip(hint)
+
+        self._update_tray_tooltip()
+        self._tray_icon.show()
+
+    def _update_tray_tooltip(self) -> None:
+        if not hasattr(self, "_tray_icon"):
+            return
+        d_status = self._daemon_pill.text()
+        wh_status = self._winehub_pill.text()
+        v_status = self._uinput_pill.text()
+        e_status = self._evdev_pill.text()
+        c_status = self._car_label.text()
+
+        tooltip = f"irFFB (Linux 720 Hz)\n{d_status}\n{wh_status}\n{e_status} • {v_status}"
+        if c_status and c_status != "Default Profile (no car loaded)":
+            tooltip += f"\nCar: {c_status}"
+        self._tray_icon.setToolTip(tooltip)
+
+        if hasattr(self, "_tray_status_action"):
+            self._tray_status_action.setText(f"{d_status} • {e_status}")
+            self._tray_telemetry_action.setText(wh_status)
+            is_open = self.isVisible() and not self.isMinimized()
+            self._tray_toggle_action.setText("Hide irFFB" if is_open else "Show irFFB")
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.toggle_window_visibility()
+
+    def toggle_window_visibility(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.activateWindow()
+            self.raise_()
+        self._update_tray_tooltip()
+
+    def ensure_tray_visible(self) -> None:
+        if hasattr(self, "_tray_icon") and not self._tray_icon.isVisible():
+            self._tray_icon.show()
+
+    def minimize_to_tray_enabled(self) -> bool:
+        if not self._min_to_tray_cb.isChecked():
+            return False
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return True
+        return QSystemTrayIcon.isSystemTrayAvailable()
+
+    def start_in_tray_enabled(self) -> bool:
+        if not self._start_in_tray_cb.isChecked():
+            return False
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return True
+        return QSystemTrayIcon.isSystemTrayAvailable()
+
+    def _on_min_to_tray_toggled(self, checked: bool) -> None:
+        self._settings.setValue("minimize_to_tray", checked)
+        if hasattr(self, "_tray_min_to_tray_action"):
+            self._tray_min_to_tray_action.blockSignals(True)
+            self._tray_min_to_tray_action.setChecked(checked)
+            self._tray_min_to_tray_action.blockSignals(False)
+
+    def _on_start_in_tray_toggled(self, checked: bool) -> None:
+        self._settings.setValue("start_in_tray", checked)
+        if hasattr(self, "_tray_start_in_tray_action"):
+            self._tray_start_in_tray_action.blockSignals(True)
+            self._tray_start_in_tray_action.setChecked(checked)
+            self._tray_start_in_tray_action.blockSignals(False)
+
+    def quit_application(self) -> None:
+        self._force_quit = True
+        if hasattr(self, "_tray_icon"):
+            self._tray_icon.hide()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.WindowStateChange:
+            if self.isMinimized() and self.minimize_to_tray_enabled():
+                event.ignore()
+                QTimer.singleShot(0, self.hide)
+                return
+        super().changeEvent(event)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._force_quit or not self.minimize_to_tray_enabled():
+            if hasattr(self, "_tray_icon"):
+                self._tray_icon.hide()
+            event.accept()
+            app = QApplication.instance()
+            if app is not None and not self._force_quit:
+                app.quit()
+        else:
+            event.ignore()
+            self.hide()
+            self._update_tray_tooltip()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._update_tray_tooltip()
+
+    def hideEvent(self, event: Any) -> None:
+        super().hideEvent(event)
+        self._update_tray_tooltip()
