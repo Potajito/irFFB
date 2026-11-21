@@ -510,3 +510,53 @@ def test_main_window_phase4_tab_integration(qapp: QApplication) -> None:
     win._sliders["soft_limiter_threshold"]._spin.setValue(90.0)
     assert sent_patches[-1] == {"soft_limiter_threshold": 0.90}
 
+
+def test_telemetry_live_diagnostics_phase5(qapp: QApplication) -> None:
+    """Verify live diagnostics, protection badges, lead time gauge, and calibration deviation meters."""
+    client = IpcClient(socket_path="/tmp/test_phase5_diag.sock", reconnect_interval_ms=60000)
+    win = MainWindow(client)
+    client.connectedChanged.emit(True)
+
+    # Deliver rich Phase 5 telemetry payload
+    telemetry_payload = {
+        "connected": True,
+        "on_track": True,
+        "car": "formula4",
+        "rpm": 6200.0,
+        "redline": 7000.0,
+        "speed": 45.0,  # 162 km/h
+        "force_pct": 92.5,
+        "clipped": False,
+        "clip_count": 0,
+        "raw_di": 9250,
+        "out_di": 8100,  # softly compressed
+        "crash_active": True,
+        "curb_active": False,
+        "protection_scale": 0.20,
+        "lead_ms": 13.8,
+        "calibrated": True,
+        "calibration_profile": "FIA F4",
+        "yaw_rate_norm": 0.42,
+        "expected_yaw_rate": 0.55,
+        "delta_yaw_rate": -0.13,
+        "understeer_pct": 28.5,
+    }
+
+    client.telemetryReceived.emit(telemetry_payload)
+    pump_events(20)
+
+    # Dynamics tab: verify crash active status badge
+    assert win._dynamics_tab._crash_badge.text() == "CRASH ATTENUATION"
+    assert win._dynamics_tab._crash_badge.objectName() == "clipBadgeAlert"
+
+    # Predictor tab: verify latency lead gauge
+    assert win._predictor_tab._gauge._lead_ms == pytest.approx(13.8)
+    assert "13.8 ms" in win._predictor_tab._lead_value_lbl.text()
+
+    # Calibration tab: verify deviation meter and labels
+    assert "FIA F4" in win._calibration_tab._cal_status_badge.text()
+    assert "-0.13" in win._calibration_tab._deviation_lbl.text()
+    assert "28.5%" in win._calibration_tab._falloff_lbl.text()
+    assert win._calibration_tab._meter._delta == pytest.approx(-0.13)
+
+

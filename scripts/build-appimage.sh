@@ -43,7 +43,7 @@ in_container() {
 if [[ "$USE_CONTAINER" -eq 1 ]] && ! in_container; then
     if command -v distrobox >/dev/null 2>&1; then
         echo "[appimage] Entering distrobox container '${CONTAINER_NAME}'..."
-        exec distrobox enter "${CONTAINER_NAME}" -- env IRFFB_IN_CONTAINER=1 bash "${SCRIPT_DIR}/build-appimage.sh" --no-container "$@"
+        exec distrobox enter --additional-flags "--user 1000:1000" "${CONTAINER_NAME}" -- env IRFFB_IN_CONTAINER=1 bash "${SCRIPT_DIR}/build-appimage.sh" --no-container "$@"
     fi
 fi
 

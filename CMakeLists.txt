@@ -111,6 +111,43 @@ target_link_libraries(test_telemetry_unit PRIVATE
     irffb_telemetry
 )
 
+# Marvin Phase 5: Verification & Benchmarking Test Suite
+add_executable(test_compression
+    tests/test_compression.cpp
+)
+target_include_directories(test_compression PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_compression PRIVATE irffb_dsp)
+
+add_executable(test_one_euro
+    tests/test_one_euro.cpp
+)
+target_include_directories(test_one_euro PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_one_euro PRIVATE irffb_dsp)
+
+add_executable(test_nlms_predictor
+    tests/test_nlms_predictor.cpp
+)
+target_include_directories(test_nlms_predictor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_nlms_predictor PRIVATE irffb_dsp)
+
+add_executable(test_dynamic_damping
+    tests/test_dynamic_damping.cpp
+)
+target_include_directories(test_dynamic_damping PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_dynamic_damping PRIVATE irffb_dsp)
+
+add_executable(test_realtime_benchmarks
+    tests/test_realtime_benchmarks.cpp
+)
+target_include_directories(test_realtime_benchmarks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_realtime_benchmarks PRIVATE irffb_dsp Threads::Threads)
+
+add_executable(test_insim_telemetry_replay
+    tests/test_insim_telemetry_replay.cpp
+)
+target_include_directories(test_insim_telemetry_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_insim_telemetry_replay PRIVATE irffb_dsp)
+
 include(GNUInstallDirs)
 
 install(TARGETS irffbd
@@ -132,6 +169,12 @@ install(FILES data/car_calibrations.bin
 enable_testing()
 
 add_test(NAME dsp_unit COMMAND test_dsp)
+add_test(NAME compression_unit COMMAND test_compression)
+add_test(NAME one_euro_unit COMMAND test_one_euro)
+add_test(NAME nlms_predictor_unit COMMAND test_nlms_predictor)
+add_test(NAME dynamic_damping_unit COMMAND test_dynamic_damping)
+add_test(NAME realtime_benchmarks COMMAND test_realtime_benchmarks)
+add_test(NAME insim_telemetry_replay COMMAND test_insim_telemetry_replay)
 add_test(NAME daemon_ipc_unit COMMAND test_daemon_ipc)
 add_test(NAME telemetry_unit COMMAND test_telemetry_unit)
 add_test(NAME uinput_ff_selftest COMMAND test_uinput_ff --self-test)
