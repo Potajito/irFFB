@@ -336,3 +336,177 @@ def test_gui_main_cli_args() -> None:
     # --no-tray
     args_no = parse_args(["--no-tray"])
     assert args_no.no_tray is True
+
+
+def test_dynamics_tab_controls(qapp: QApplication) -> None:
+    from tabs.dynamics_tab import DynamicsTab
+
+    registered: dict[str, Any] = {}
+    tab = DynamicsTab(register_slider=lambda k, s: registered.update({k: s}))
+    emitted: list[tuple[str, object]] = []
+    tab.settingChanged.connect(lambda k, v: emitted.append((k, v)))
+
+    assert "soft_limiter_threshold" in registered
+    assert "crash_long_g" in registered
+    assert "curb_shock_vel" in registered
+    assert "dynamic_damping_strength" in registered
+
+    # Programmatic update of settings
+    tab.update_settings({
+        "soft_limiter_enabled": True,
+        "soft_limiter_threshold": 0.80,
+        "crash_protection_enabled": True,
+        "crash_long_g": 9.5,
+        "crash_reduction": 0.70,
+        "curb_shock_vel": 1.2,
+        "curb_reduction": 0.65,
+        "dynamic_damping_enabled": True,
+        "dynamic_damping_strength": 0.25,
+    })
+    assert emitted == []
+    assert tab._soft_limiter_cb.isChecked() is True
+    assert registered["soft_limiter_threshold"].value() == 80.0
+    assert registered["crash_long_g"].value() == 9.5
+    assert registered["curb_shock_vel"].value() == 1.20
+
+    # User adjusts soft knee threshold slider -> emits fraction (0.75)
+    registered["soft_limiter_threshold"]._spin.setValue(75.0)
+    assert emitted[-1] == ("soft_limiter_threshold", 0.75)
+
+    # User adjusts curb shock vel -> emits m/s (1.80)
+    registered["curb_shock_vel"]._spin.setValue(1.80)
+    assert emitted[-1] == ("curb_shock_vel", 1.80)
+
+    # Telemetry updates protection indicators
+    tab.update_telemetry({
+        "crash_active": True,
+        "curb_active": False,
+        "protection_scale": 0.30,
+    })
+    assert tab._crash_badge.text() == "CRASH ATTENUATION"
+    assert tab._curb_badge.text() == "Curb: Safe"
+    assert "30%" in tab._attenuation_lbl.text()
+
+
+def test_predictor_tab_and_lead_indicator(qapp: QApplication) -> None:
+    from tabs.predictor_tab import PredictorTab
+
+    registered: dict[str, Any] = {}
+    tab = PredictorTab(register_slider=lambda k, s: registered.update({k: s}))
+    emitted: list[tuple[str, object]] = []
+    tab.settingChanged.connect(lambda k, v: emitted.append((k, v)))
+
+    assert "prediction_horizon" in registered
+    assert "prediction_strength" in registered
+    assert "prediction_limit" in registered
+
+    # Settings update
+    tab.update_settings({
+        "mode": 721,  # Predictive 720 Hz mode
+        "prediction_enabled": True,
+        "prediction_horizon": 6,
+        "prediction_strength": 1.5,
+        "prediction_limit": 5.0,
+    })
+    assert "+16.7 ms Lead" in tab._lead_value_lbl.text()
+    assert "OPTIMAL" in tab._lead_badge.text()
+    assert tab._gauge._lead_ms == pytest.approx(16.666, abs=0.1)
+
+    # Change horizon to 9 ticks -> 25.0 ms
+    registered["prediction_horizon"]._spin.setValue(9)
+    assert emitted[-1] == ("prediction_horizon", 9)
+    assert "+25.0 ms Lead" in tab._lead_value_lbl.text()
+
+    # Incoming live telemetry lead
+    tab.update_telemetry({"lead_ms": 16.67})
+    assert tab._gauge._lead_ms == pytest.approx(16.67, abs=0.01)
+
+
+def test_calibration_tab_profile_selection_and_deviation_meter(qapp: QApplication) -> None:
+    from tabs.calibration_tab import CalibrationTab
+
+    client = IpcClient(socket_path="/tmp/test_nonexistent_cal.sock", reconnect_interval_ms=60000)
+    reloaded = []
+    client.reload_calibrations = lambda: reloaded.append(True) or True  # type: ignore[method-assign]
+
+    tab = CalibrationTab(client)
+    emitted: list[tuple[str, object]] = []
+    tab.settingChanged.connect(lambda k, v: emitted.append((k, v)))
+
+    # Supply calibration profile list over IPC
+    tab._on_calibrations_received({
+        "type": "calibrations",
+        "profiles": ["Dallara P217 LMP2", "Porsche 992 GT3 R", "Ferrari 296 GT3"],
+    })
+    assert tab._profile_combo.count() == 4
+    assert tab._profile_combo.itemText(0) == "Auto-Detect (from telemetry)"
+    assert tab._profile_combo.itemText(1) == "Dallara P217 LMP2"
+
+    # User selects a car
+    tab._profile_combo.setCurrentIndex(2)  # Ferrari 296 GT3
+    assert emitted[-1] == ("car_calibration_profile", "Ferrari 296 GT3")
+
+    # User clicks Reset to Auto
+    tab._auto_btn.click()
+    assert emitted[-1] == ("car_calibration_profile", "")
+    assert tab._profile_combo.currentIndex() == 0
+
+    # User clicks Reload Calibrations
+    tab._reload_btn.click()
+    assert reloaded == [True]
+
+    # Live telemetry deviation meter
+    tab.update_telemetry({
+        "calibrated": True,
+        "calibration_profile": "Ferrari 296 GT3",
+        "yaw_rate_norm": 1.25,
+        "expected_yaw_rate": 1.45,
+        "delta_yaw_rate": -0.20,
+        "understeer_pct": 35.0,
+    })
+    assert "Calibrated: Ferrari 296 GT3" in tab._cal_status_badge.text()
+    assert "-0.20" in tab._deviation_lbl.text()
+    assert "35.0%" in tab._falloff_lbl.text()
+    assert tab._meter._delta == pytest.approx(-0.20)
+
+
+def test_main_window_phase4_tab_integration(qapp: QApplication) -> None:
+    client = IpcClient(socket_path="/tmp/test_nonexistent_tab_main.sock", reconnect_interval_ms=60000)
+    sent_patches: list[dict] = []
+    client.send_settings = lambda p: sent_patches.append(p) or True  # type: ignore[method-assign]
+    req_cals = []
+    client.request_calibrations = lambda: req_cals.append(True) or True  # type: ignore[method-assign]
+
+    win = MainWindow(client)
+    assert win._tabs.count() == 4
+    assert not win._tabs.isEnabled()
+
+    # Connect client
+    client.connectedChanged.emit(True)
+    assert win._tabs.isEnabled()
+    assert req_cals == [True]
+
+    # Receive settings including Phase 4 keys
+    client.settingsReceived.emit({
+        "car": "porsche992gt3r",
+        "mode": 721,
+        "max_force": 50,
+        "soft_limiter_enabled": True,
+        "soft_limiter_threshold": 0.85,
+        "crash_protection_enabled": True,
+        "crash_long_g": 8.0,
+        "prediction_enabled": True,
+        "prediction_horizon": 6,
+        "car_calibration_profile": "Porsche 992 GT3 R",
+    })
+    assert sent_patches == []
+    assert win._car_label.text() == "porsche992gt3r"
+    assert win._sliders["soft_limiter_threshold"].value() == 85.0
+    assert win._sliders["crash_long_g"].value() == 8.0
+    assert win._sliders["prediction_horizon"].value() == 6
+    assert win._calibration_tab._selected_override == "Porsche 992 GT3 R"
+
+    # User adjusts a slider in dynamics tab
+    win._sliders["soft_limiter_threshold"]._spin.setValue(90.0)
+    assert sent_patches[-1] == {"soft_limiter_threshold": 0.90}
+

@@ -106,6 +106,7 @@ void testSettingsPersistence()
     def.prediction_60hz_horizon = 3;
     def.prediction_60hz_strength = 1.25f;
     def.prediction_60hz_limit = 4.0f;
+    def.setCalibrationProfile("Dallara P217 LMP2");
 
     mgr.setDefaultProfile(def);
 
@@ -148,6 +149,7 @@ void testSettingsPersistence()
     assert(std::fabs(loaded.defaultProfile().crash_lat_g - 7.0f) < 1e-4f);
     assert(std::fabs(loaded.defaultProfile().crash_duration - 0.25f) < 1e-4f);
     assert(std::fabs(loaded.defaultProfile().crash_recovery - 0.50f) < 1e-4f);
+    assert(loaded.defaultProfile().calibrationProfile() == "Dallara P217 LMP2");
     assert(std::fabs(loaded.defaultProfile().crash_reduction - 0.90f) < 1e-4f);
     assert(loaded.defaultProfile().curb_protection_enabled == true);
     assert(std::fabs(loaded.defaultProfile().curb_shock_vel - 1.8f) < 1e-4f);
@@ -214,6 +216,16 @@ void testIpcRoundTrip()
         t.rpm = 7200.0f;
         t.redline = 8500.0f;
         t.force_pct = 50.0f;
+        t.yaw_rate_norm = 1.25f;
+        t.expected_yaw_rate = 1.30f;
+        t.delta_yaw_rate = -0.05f;
+        t.understeer_pct = 15.0f;
+        t.crash_active = false;
+        t.curb_active = true;
+        t.protection_scale = 0.75f;
+        t.calibrated = true;
+        t.calibration_profile = "Porsche 992 GT3 R";
+        t.lead_ms = 16.67f;
         server.sendTelemetry(fd, t);
     };
     cb.on_set_settings = [&](const DspSettings& updated) {
@@ -222,6 +234,16 @@ void testIpcRoundTrip()
     };
     cb.on_reset_clip = [&]() {
         reset_clip_called = true;
+    };
+    bool get_cals_called = false;
+    bool reload_cals_called = false;
+    cb.on_get_calibrations = [&](int cfd) {
+        get_cals_called = true;
+        server.sendCalibrations(cfd, {"Dallara P217 LMP2", "Porsche 992 GT3 R"});
+    };
+    cb.on_reload_calibrations = [&](int cfd) {
+        reload_cals_called = true;
+        server.sendCalibrations(cfd, {"Dallara P217 LMP2", "Porsche 992 GT3 R", "Ferrari 296 GT3"});
     };
 
     const int client = connectUnixClient(sock_path);
@@ -242,9 +264,12 @@ void testIpcRoundTrip()
         "\"slew_compressor_enabled\":true,\"slew_compressor_threshold\":90.0,"
         "\"slew_limiter_enabled\":true,\"slew_limiter_limit\":400.0,"
         "\"prediction_enabled\":true,\"prediction_horizon\":7,\"prediction_strength\":1.80,\"prediction_limit\":6.0,"
-        "\"prediction_60hz\":true,\"prediction_60hz_horizon\":2,\"prediction_60hz_strength\":1.10,\"prediction_60hz_limit\":4.5}\n"
+        "\"prediction_60hz\":true,\"prediction_60hz_horizon\":2,\"prediction_60hz_strength\":1.10,\"prediction_60hz_limit\":4.5,"
+        "\"car_calibration_profile\":\"Porsche 992 GT3 R\",\"crash_protection_threshold\":8.5,\"curb_protection_threshold\":1.25}\n"
         "{\"type\":\"get_state\"}\n"
-        "{\"type\":\"reset_clip\"}\n";
+        "{\"type\":\"reset_clip\"}\n"
+        "{\"type\":\"get_calibrations\"}\n"
+        "{\"type\":\"reload_calibrations\"}\n";
     const ssize_t wn = ::send(client, cmds, std::strlen(cmds), 0);
     assert(wn == static_cast<ssize_t>(std::strlen(cmds)));
 
@@ -266,6 +291,19 @@ void testIpcRoundTrip()
     assert(rx.find("\"slew_limiter_enabled\":true") != std::string::npos);
     assert(rx.find("\"type\":\"telemetry\"") != std::string::npos);
     assert(rx.find("\"rpm\":7200.0") != std::string::npos);
+    assert(rx.find("\"yaw_rate_norm\":1.250") != std::string::npos);
+    assert(rx.find("\"delta_yaw_rate\":-0.050") != std::string::npos);
+    assert(rx.find("\"understeer_pct\":15.0") != std::string::npos);
+    assert(rx.find("\"curb_active\":true") != std::string::npos);
+    assert(rx.find("\"calibrated\":true") != std::string::npos);
+    assert(rx.find("\"lead_ms\":16.67") != std::string::npos);
+    assert(rx.find("\"type\":\"calibrations\"") != std::string::npos);
+    assert(rx.find("Ferrari 296 GT3") != std::string::npos);
+    assert(active_settings.calibrationProfile() == "Porsche 992 GT3 R");
+    assert(std::fabs(active_settings.crash_long_g - 8.5f) < 1e-4f);
+    assert(std::fabs(active_settings.curb_shock_vel - 1.25f) < 1e-4f);
+    assert(get_cals_called);
+    assert(reload_cals_called);
     assert(active_settings.max_force == 65);
     assert(std::fabs(active_settings.sop - 42.5f) < 1e-4f);
     assert(active_settings.use_360 == false);

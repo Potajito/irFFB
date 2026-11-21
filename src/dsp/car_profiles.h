@@ -157,6 +157,8 @@ public:
 
     [[nodiscard]] size_t profileCount() const noexcept { return profiles_.size(); }
     [[nodiscard]] bool isLoaded() const noexcept { return !profiles_.empty(); }
+    [[nodiscard]] const std::vector<EmpiricalCalibrationProfile>& profiles() const noexcept { return profiles_; }
+    [[nodiscard]] std::vector<std::string> profileNames() const;
 
     void clear() noexcept { profiles_.clear(); }
 

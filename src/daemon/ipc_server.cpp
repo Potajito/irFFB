@@ -287,6 +287,14 @@ void IpcServer::handleLine(int client_fd, std::string_view line, const IpcCallba
         if (callbacks.on_reset_clip) {
             callbacks.on_reset_clip();
         }
+    } else if (cmd == "get_calibrations") {
+        if (callbacks.on_get_calibrations) {
+            callbacks.on_get_calibrations(client_fd);
+        }
+    } else if (cmd == "reload_calibrations") {
+        if (callbacks.on_reload_calibrations) {
+            callbacks.on_reload_calibrations(client_fd);
+        }
     }
 }
 
@@ -365,17 +373,33 @@ void IpcServer::broadcastStatus(const IpcStatusState& status)
     }
 }
 
+void IpcServer::sendCalibrations(int client_fd, const std::vector<std::string>& profiles)
+{
+    sendToClient(client_fd, serializeCalibrations(profiles));
+}
+
+void IpcServer::broadcastCalibrations(const std::vector<std::string>& profiles)
+{
+    if (!clients_.empty()) {
+        broadcast(serializeCalibrations(profiles));
+    }
+}
+
 std::string IpcServer::serializeTelemetry(const IpcTelemetryState& state)
 {
-    char buf[1024];
+    char buf[2048];
     const std::string car_esc = jsonEscape(state.car);
+    const std::string cal_prof_esc = jsonEscape(state.calibration_profile);
     std::snprintf(
         buf,
         sizeof(buf),
         "{\"type\":\"telemetry\",\"connected\":%s,\"on_track\":%s,\"car\":\"%s\","
         "\"rpm\":%.1f,\"redline\":%.1f,\"speed\":%.2f,\"force_pct\":%.2f,"
         "\"clipped\":%s,\"clip_count\":%llu,\"sample_count\":%llu,"
-        "\"raw_di\":%d,\"out_di\":%d}\n",
+        "\"raw_di\":%d,\"out_di\":%d,"
+        "\"yaw_rate_norm\":%.3f,\"expected_yaw_rate\":%.3f,\"delta_yaw_rate\":%.3f,\"understeer_pct\":%.1f,"
+        "\"crash_active\":%s,\"curb_active\":%s,\"protection_scale\":%.2f,"
+        "\"calibrated\":%s,\"calibration_profile\":\"%s\",\"lead_ms\":%.2f}\n",
         state.connected ? "true" : "false",
         state.on_track ? "true" : "false",
         car_esc.c_str(),
@@ -387,7 +411,17 @@ std::string IpcServer::serializeTelemetry(const IpcTelemetryState& state)
         static_cast<unsigned long long>(state.clip_count),
         static_cast<unsigned long long>(state.sample_count),
         state.raw_di,
-        state.out_di);
+        state.out_di,
+        static_cast<double>(state.yaw_rate_norm),
+        static_cast<double>(state.expected_yaw_rate),
+        static_cast<double>(state.delta_yaw_rate),
+        static_cast<double>(state.understeer_pct),
+        state.crash_active ? "true" : "false",
+        state.curb_active ? "true" : "false",
+        static_cast<double>(state.protection_scale),
+        state.calibrated ? "true" : "false",
+        cal_prof_esc.c_str(),
+        static_cast<double>(state.lead_ms));
     return std::string(buf);
 }
 
@@ -395,6 +429,7 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
 {
     char buf[4096];
     const std::string car_esc = jsonEscape(car);
+    const std::string cal_esc = jsonEscape(s.calibrationProfile());
     std::snprintf(
         buf,
         sizeof(buf),
@@ -415,7 +450,8 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         "\"slew_compressor_ratio\":%.2f,\"slew_compressor_peak_mode\":%s,"
         "\"slew_limiter_enabled\":%s,\"slew_limiter_limit\":%.2f,"
         "\"prediction_enabled\":%s,\"prediction_horizon\":%d,\"prediction_strength\":%.2f,\"prediction_limit\":%.2f,"
-        "\"prediction_60hz\":%s,\"prediction_60hz_horizon\":%d,\"prediction_60hz_strength\":%.2f,\"prediction_60hz_limit\":%.2f}\n",
+        "\"prediction_60hz\":%s,\"prediction_60hz_horizon\":%d,\"prediction_60hz_strength\":%.2f,\"prediction_60hz_limit\":%.2f,"
+        "\"car_calibration_profile\":\"%s\"}\n",
         car_esc.c_str(),
         (s.mode == FfbMode::DirectFilter360) ? 360 : ((s.mode == FfbMode::Predictive360) ? 361 : ((s.mode == FfbMode::Predictive720) ? 721 : 720)),
         s.max_force,
@@ -466,8 +502,24 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         s.prediction_60hz ? "true" : "false",
         s.prediction_60hz_horizon,
         static_cast<double>(s.prediction_60hz_strength),
-        static_cast<double>(s.prediction_60hz_limit));
+        static_cast<double>(s.prediction_60hz_limit),
+        cal_esc.c_str());
     return std::string(buf);
+}
+
+std::string IpcServer::serializeCalibrations(const std::vector<std::string>& profiles)
+{
+    std::string json = "{\"type\":\"calibrations\",\"profiles\":[";
+    for (size_t i = 0; i < profiles.size(); ++i) {
+        if (i > 0) {
+            json.push_back(',');
+        }
+        json.push_back('"');
+        json.append(jsonEscape(profiles[i]));
+        json.push_back('"');
+    }
+    json.append("]}\n");
+    return json;
 }
 
 std::string IpcServer::serializeStatus(const IpcStatusState& st)
@@ -724,6 +776,18 @@ DspSettings IpcServer::applySettingsPatch(const DspSettings& base, std::string_v
     }
     if (extractJsonNumber(json, "prediction_60hz_limit", num)) {
         s.prediction_60hz_limit = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "crash_protection_threshold", num)) {
+        s.crash_long_g = static_cast<float>(num);
+        s.crash_lat_g = static_cast<float>(num * 0.75);
+    }
+    if (extractJsonNumber(json, "curb_protection_threshold", num)) {
+        s.curb_shock_vel = static_cast<float>(num);
+    }
+
+    std::string cal_prof;
+    if (extractJsonString(json, "car_calibration_profile", cal_prof)) {
+        s.setCalibrationProfile(cal_prof);
     }
 
     return SettingsManager::clampSettings(s);

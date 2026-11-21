@@ -161,6 +161,8 @@ void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
             s.prediction_60hz_strength = std::stof(std::string(val));
         } else if (key == "prediction_60hz_limit") {
             s.prediction_60hz_limit = std::stof(std::string(val));
+        } else if (key == "car_calibration_profile") {
+            s.setCalibrationProfile(trim(val));
         }
     } catch (...) {
         // Ignore malformed values and keep existing field.
@@ -224,7 +226,8 @@ void writeProfileSection(std::ostream& out, std::string_view section, const DspS
     out << "prediction_60hz=" << (s.prediction_60hz ? "true" : "false") << '\n';
     out << "prediction_60hz_horizon=" << s.prediction_60hz_horizon << '\n';
     out << "prediction_60hz_strength=" << s.prediction_60hz_strength << '\n';
-    out << "prediction_60hz_limit=" << s.prediction_60hz_limit << "\n\n";
+    out << "prediction_60hz_limit=" << s.prediction_60hz_limit << '\n';
+    out << "car_calibration_profile=" << s.calibrationProfile() << "\n\n";
 }
 
 } // namespace

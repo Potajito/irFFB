@@ -21,12 +21,16 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSystemTrayIcon,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ipc_client import IpcClient
 from system_integration import SystemIntegrationManager
+from tabs.calibration_tab import CalibrationTab
+from tabs.dynamics_tab import DynamicsTab
+from tabs.predictor_tab import PredictorTab
 from ui.meters import LiveTelemetryPanel
 from ui.sliders import SliderSpec, TuningSlider
 from ui.system_setup import SystemSetupDialog
@@ -230,6 +234,37 @@ QMenu::separator {
     background-color: #28303d;
     margin: 4px 6px;
 }
+
+QTabWidget::pane {
+    border: 1px solid #28303d;
+    background-color: #151921;
+    border-radius: 8px;
+    padding: 4px;
+}
+
+QTabBar::tab {
+    background-color: #1a1f27;
+    color: #94a3b8;
+    border: 1px solid #28303d;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 7px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+    font-size: 12px;
+}
+
+QTabBar::tab:selected {
+    background-color: #242b36;
+    color: #38bdf8;
+    border-color: #38bdf8;
+}
+
+QTabBar::tab:hover:!selected {
+    background-color: #202630;
+    color: #e2e8f0;
+}
 """
 
 
@@ -377,8 +412,8 @@ class MainWindow(QMainWindow):
         self._warning_dismissed = False
 
         self.setWindowTitle("irFFB — Native Linux Direct Filter")
-        self.resize(760, 780)
-        self.setMinimumWidth(680)
+        self.resize(780, 840)
+        self.setMinimumWidth(700)
         self.setStyleSheet(DARK_STYLESHEET)
 
         central = QWidget(self)
@@ -387,14 +422,46 @@ class MainWindow(QMainWindow):
 
         root = QVBoxLayout(central)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         root.addLayout(self._build_header())
         root.addWidget(self._build_car_banner())
         self._winehub_warning_card = self._build_winehub_warning_card()
         root.addWidget(self._winehub_warning_card)
-        root.addWidget(self._build_mode_card())
-        root.addLayout(self._build_sliders_row())
+
+        # Tab views
+        self._tabs = QTabWidget(self)
+
+        # Tab 0: FFB & Chassis
+        ffb_tab = QWidget()
+        ffb_layout = QVBoxLayout(ffb_tab)
+        ffb_layout.setContentsMargins(4, 4, 4, 4)
+        ffb_layout.setSpacing(10)
+        ffb_layout.addWidget(self._build_mode_card())
+        ffb_layout.addLayout(self._build_sliders_row())
+        ffb_layout.addStretch(1)
+
+        def register_tab_slider(key: str, slider: TuningSlider) -> None:
+            self._sliders[key] = slider
+
+        # Tab 1: Dynamics & Safety
+        self._dynamics_tab = DynamicsTab(register_slider=register_tab_slider, parent=self)
+        self._dynamics_tab.settingChanged.connect(self._on_tab_setting_changed)
+
+        # Tab 2: Predictor Tuning
+        self._predictor_tab = PredictorTab(register_slider=register_tab_slider, parent=self)
+        self._predictor_tab.settingChanged.connect(self._on_tab_setting_changed)
+
+        # Tab 3: Vehicle Calibration
+        self._calibration_tab = CalibrationTab(ipc_client=self._ipc, parent=self)
+        self._calibration_tab.settingChanged.connect(self._on_tab_setting_changed)
+
+        self._tabs.addTab(ffb_tab, "🏎️  FFB & Chassis")
+        self._tabs.addTab(self._dynamics_tab, "⚡  Dynamics & Safety")
+        self._tabs.addTab(self._predictor_tab, "⏱️  Predictor Tuning")
+        self._tabs.addTab(self._calibration_tab, "🎯  Vehicle Calibration")
+
+        root.addWidget(self._tabs, 1)
         root.addWidget(self._build_telemetry_card())
 
         self._wire_signals()
@@ -690,6 +757,8 @@ class MainWindow(QMainWindow):
         self._use_360_cb.setEnabled(enabled)
         self._reduce_parked_cb.setEnabled(enabled)
         self._telemetry_panel.setEnabled(enabled)
+        if hasattr(self, "_tabs"):
+            self._tabs.setEnabled(enabled)
 
     @staticmethod
     def _set_pill(label: QLabel, text: str, object_name: str) -> None:
@@ -703,6 +772,7 @@ class MainWindow(QMainWindow):
         self._set_controls_enabled(connected)
         if connected:
             self._set_pill(self._daemon_pill, "Daemon: Connected", "pillOk")
+            self._ipc.request_calibrations()
         else:
             self._set_pill(self._daemon_pill, "Daemon: Disconnected", "pillWarn")
             self._set_pill(self._uinput_pill, "Virtual Wheel: —", "pillOff")
@@ -756,11 +826,24 @@ class MainWindow(QMainWindow):
             for key, slider in self._sliders.items():
                 if key in settings:
                     slider.set_value(settings[key])
+
+            if hasattr(self, "_dynamics_tab"):
+                self._dynamics_tab.update_settings(settings)
+            if hasattr(self, "_predictor_tab"):
+                self._predictor_tab.update_settings(settings)
+            if hasattr(self, "_calibration_tab"):
+                self._calibration_tab.update_settings(settings)
         finally:
             self._applying_remote = False
 
     def _on_telemetry_received(self, telemetry: dict[str, Any]) -> None:
         self._telemetry_panel.update_telemetry(telemetry)
+        if hasattr(self, "_dynamics_tab"):
+            self._dynamics_tab.update_telemetry(telemetry)
+        if hasattr(self, "_predictor_tab"):
+            self._predictor_tab.update_telemetry(telemetry)
+        if hasattr(self, "_calibration_tab"):
+            self._calibration_tab.update_telemetry(telemetry)
 
         connected = bool(telemetry.get("connected", False))
         on_track = bool(telemetry.get("on_track", False))
@@ -789,6 +872,11 @@ class MainWindow(QMainWindow):
                 self._profile_hint.setText("Auto-switches per car")
 
     def _on_slider_setting_changed(self, key: str, value: object) -> None:
+        if self._applying_remote:
+            return
+        self._ipc.send_settings({key: value})
+
+    def _on_tab_setting_changed(self, key: str, value: object) -> None:
         if self._applying_remote:
             return
         self._ipc.send_settings({key: value})

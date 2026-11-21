@@ -18,6 +18,7 @@ class IpcClient(QObject):
     statusReceived = Signal(dict)
     settingsReceived = Signal(dict)
     telemetryReceived = Signal(dict)
+    calibrationsReceived = Signal(dict)
     pongReceived = Signal()
     connectionError = Signal(str)
 
@@ -85,6 +86,14 @@ class IpcClient(QObject):
         """Reset the daemon's clipping counter and latched clip flag."""
         return self._send_json({"type": "reset_clip"})
 
+    def request_calibrations(self) -> bool:
+        """Ask the daemon for the list of available empirical calibration profiles."""
+        return self._send_json({"type": "get_calibrations"})
+
+    def reload_calibrations(self) -> bool:
+        """Ask the daemon to reload car calibration database from disk."""
+        return self._send_json({"type": "reload_calibrations"})
+
     def send_settings(self, patch: dict[str, Any]) -> bool:
         """Send a partial or full settings update to the daemon."""
         payload: dict[str, Any] = {"type": "set_settings"}
@@ -148,5 +157,7 @@ class IpcClient(QObject):
             self.settingsReceived.emit(msg)
         elif msg_type == "telemetry":
             self.telemetryReceived.emit(msg)
+        elif msg_type == "calibrations":
+            self.calibrationsReceived.emit(msg)
         elif msg_type == "pong":
             self.pongReceived.emit()

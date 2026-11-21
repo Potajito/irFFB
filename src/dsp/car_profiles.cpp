@@ -140,4 +140,14 @@ const EmpiricalCalibrationProfile* CalibrationDatabase::findProfile(std::string_
     return nullptr;
 }
 
+std::vector<std::string> CalibrationDatabase::profileNames() const
+{
+    std::vector<std::string> names;
+    names.reserve(profiles_.size());
+    for (const auto& p : profiles_) {
+        names.push_back(p.car_name);
+    }
+    return names;
+}
+
 } // namespace irffb

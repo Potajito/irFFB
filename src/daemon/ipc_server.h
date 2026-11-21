@@ -26,6 +26,18 @@ struct IpcTelemetryState
     uint64_t sample_count = 0;
     int32_t raw_di = 0;
     int32_t out_di = 0;
+
+    // Phase 4 additions: Live diagnostics & vehicle calibration
+    float yaw_rate_norm = 0.0f;
+    float expected_yaw_rate = 0.0f;
+    float delta_yaw_rate = 0.0f;
+    float understeer_pct = 0.0f;
+    bool crash_active = false;
+    bool curb_active = false;
+    float protection_scale = 1.0f;
+    bool calibrated = false;
+    std::string calibration_profile;
+    float lead_ms = 0.0f;
 };
 
 struct IpcStatusState
@@ -44,6 +56,8 @@ struct IpcCallbacks
     std::function<void(const DspSettings& updated)> on_set_settings;
     std::function<void()> on_reset_clip;
     std::function<DspSettings()> get_current_settings;
+    std::function<void(int client_fd)> on_get_calibrations;
+    std::function<void(int client_fd)> on_reload_calibrations;
 };
 
 class IpcServer
@@ -77,9 +91,13 @@ public:
     void sendStatus(int client_fd, const IpcStatusState& status);
     void broadcastStatus(const IpcStatusState& status);
 
+    void sendCalibrations(int client_fd, const std::vector<std::string>& profiles);
+    void broadcastCalibrations(const std::vector<std::string>& profiles);
+
     static std::string serializeTelemetry(const IpcTelemetryState& state);
     static std::string serializeSettings(std::string_view car, const DspSettings& settings);
     static std::string serializeStatus(const IpcStatusState& status);
+    static std::string serializeCalibrations(const std::vector<std::string>& profiles);
 
     // Parses a JSON command line. Exposed for unit testing.
     static bool extractJsonString(std::string_view json, std::string_view key, std::string& out);

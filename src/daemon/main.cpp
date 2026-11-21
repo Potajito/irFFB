@@ -115,6 +115,16 @@ struct SharedRtMetrics
     std::atomic<uint64_t> clip_count{0};
     std::atomic<uint64_t> sample_count{0};
     std::atomic<bool> reset_clip_req{false};
+
+    // Phase 4 metrics
+    std::atomic<float> yaw_rate_norm{0.0f};
+    std::atomic<float> expected_yaw_rate{0.0f};
+    std::atomic<float> delta_yaw_rate{0.0f};
+    std::atomic<float> understeer_pct{0.0f};
+    std::atomic<bool> crash_active{false};
+    std::atomic<bool> curb_active{false};
+    std::atomic<float> protection_scale{1.0f};
+    std::atomic<float> lead_ms{0.0f};
 };
 
 struct SharedDisplayTelemetry
@@ -126,6 +136,8 @@ struct SharedDisplayTelemetry
     float rpm = 0.0f;
     float redline = 0.0f;
     float speed = 0.0f;
+    bool calibrated = false;
+    std::string calibration_profile;
 };
 
 struct VarSlot
@@ -393,7 +405,22 @@ int main(int argc, char** argv)
             const bool new_telem = shared_telem_in.consumeIfNew(last_telem_ver, telem_slot);
             if (new_telem) {
                 engine.effects().processTelemetry(telem_slot.frame, cur_settings, telem_slot.us_coefs, telem_slot.empirical_profile);
+                rt_metrics.yaw_rate_norm.store(engine.effects().lastNormalizedYawRate(), std::memory_order_relaxed);
+                rt_metrics.expected_yaw_rate.store(engine.effects().lastExpectedYawRate(), std::memory_order_relaxed);
+                rt_metrics.delta_yaw_rate.store(engine.effects().lastDeltaYawRate(), std::memory_order_relaxed);
+                rt_metrics.understeer_pct.store(engine.effects().lastUndersteerEffect() * 100.0f, std::memory_order_relaxed);
+                rt_metrics.crash_active.store(engine.effects().isCrashActive(), std::memory_order_relaxed);
+                rt_metrics.curb_active.store(engine.effects().isCurbActive(), std::memory_order_relaxed);
+                rt_metrics.protection_scale.store(engine.effects().protectionScale(), std::memory_order_relaxed);
             }
+
+            float lead = 0.0f;
+            if (cur_settings.isPredictive()) {
+                lead = static_cast<float>(cur_settings.prediction_horizon) * (1000.0f / 360.0f);
+            } else if (cur_settings.prediction_60hz) {
+                lead = static_cast<float>(cur_settings.prediction_60hz_horizon) * (1000.0f / 60.0f);
+            }
+            rt_metrics.lead_ms.store(lead, std::memory_order_relaxed);
 
             if (cur_settings.isPredictive()) {
                 // Mode 2: Predictive 360 Hz / 720 Hz Mode (Direct physics telemetry FFB)
@@ -491,6 +518,8 @@ int main(int argc, char** argv)
                             display_telem.rpm = 0.0f;
                             display_telem.speed = 0.0f;
                             display_telem.car.clear();
+                            display_telem.calibrated = false;
+                            display_telem.calibration_profile.clear();
                         }
                         TelemetryFrame zero_frame{};
                         shared_telem_in.publish(zero_frame, nullptr, nullptr);
@@ -518,17 +547,29 @@ int main(int argc, char** argv)
                     if (mirror.parseCarPath(parsed_car) && parsed_car != active_car) {
                         active_car = parsed_car;
                         active_us_coefs = findUndersteerCoefs(active_car);
-                        std::string screen_name;
-                        if (mirror.parseCarScreenName(screen_name) && !screen_name.empty()) {
-                            active_empirical_profile = cal_db.findProfile(screen_name);
+                        DspSettings prof{};
+                        {
+                            std::lock_guard<std::mutex> lk(config_mutex);
+                            prof = settings_mgr.getProfile(active_car);
+                            shared_config.store(prof);
+                        }
+
+                        if (!prof.calibrationProfile().empty()) {
+                            active_empirical_profile = cal_db.findProfile(prof.calibrationProfile());
+                        }
+                        if (!active_empirical_profile) {
+                            std::string screen_name;
+                            if (mirror.parseCarScreenName(screen_name) && !screen_name.empty()) {
+                                active_empirical_profile = cal_db.findProfile(screen_name);
+                            }
                         }
                         if (!active_empirical_profile) {
                             active_empirical_profile = cal_db.findProfile(active_car);
                         }
                         {
-                            std::lock_guard<std::mutex> lk(config_mutex);
-                            const DspSettings prof = settings_mgr.getProfile(active_car);
-                            shared_config.store(prof);
+                            std::lock_guard<std::mutex> lk(display_telem.mtx);
+                            display_telem.calibrated = (active_empirical_profile != nullptr);
+                            display_telem.calibration_profile = active_empirical_profile ? active_empirical_profile->car_name : "";
                         }
                         broadcast_settings_req.store(true, std::memory_order_relaxed);
                         std::printf("[irffbd] Active car: %s (calibration: %s, legacy understeer: %s)\n",
@@ -657,6 +698,8 @@ int main(int argc, char** argv)
                             display_telem.rpm = 0.0f;
                             display_telem.speed = 0.0f;
                             display_telem.car.clear();
+                            display_telem.calibrated = false;
+                            display_telem.calibration_profile.clear();
                         }
 
                         TelemetryFrame zero_frame{};
@@ -888,6 +931,8 @@ int main(int argc, char** argv)
             st.rpm = display_telem.rpm;
             st.redline = display_telem.redline;
             st.speed = display_telem.speed;
+            st.calibrated = display_telem.calibrated;
+            st.calibration_profile = display_telem.calibration_profile;
         }
         st.raw_di = rt_metrics.raw_di.load(std::memory_order_relaxed);
         st.out_di = rt_metrics.out_di.load(std::memory_order_relaxed);
@@ -895,6 +940,14 @@ int main(int argc, char** argv)
         st.clipped = rt_metrics.clipped.load(std::memory_order_relaxed);
         st.clip_count = rt_metrics.clip_count.load(std::memory_order_relaxed);
         st.sample_count = rt_metrics.sample_count.load(std::memory_order_relaxed);
+        st.yaw_rate_norm = rt_metrics.yaw_rate_norm.load(std::memory_order_relaxed);
+        st.expected_yaw_rate = rt_metrics.expected_yaw_rate.load(std::memory_order_relaxed);
+        st.delta_yaw_rate = rt_metrics.delta_yaw_rate.load(std::memory_order_relaxed);
+        st.understeer_pct = rt_metrics.understeer_pct.load(std::memory_order_relaxed);
+        st.crash_active = rt_metrics.crash_active.load(std::memory_order_relaxed);
+        st.curb_active = rt_metrics.curb_active.load(std::memory_order_relaxed);
+        st.protection_scale = rt_metrics.protection_scale.load(std::memory_order_relaxed);
+        st.lead_ms = rt_metrics.lead_ms.load(std::memory_order_relaxed);
         return st;
     };
 
@@ -911,11 +964,22 @@ int main(int argc, char** argv)
         ipc.sendStatus(client_fd, status_state);
         ipc.sendSettings(client_fd, snapshotCar(), shared_config.load());
         ipc.sendTelemetry(client_fd, snapshotTelemetry());
+        ipc.sendCalibrations(client_fd, cal_db.profileNames());
     };
     callbacks.on_get_state = [&](int client_fd) {
         ipc.sendStatus(client_fd, status_state);
         ipc.sendSettings(client_fd, snapshotCar(), shared_config.load());
         ipc.sendTelemetry(client_fd, snapshotTelemetry());
+        ipc.sendCalibrations(client_fd, cal_db.profileNames());
+    };
+    callbacks.on_get_calibrations = [&](int client_fd) {
+        ipc.sendCalibrations(client_fd, cal_db.profileNames());
+    };
+    callbacks.on_reload_calibrations = [&](int client_fd) {
+        (void)client_fd;
+        cal_db.autoLoad();
+        std::printf("[irffbd] Reloaded %zu car empirical calibration profiles\n", cal_db.profileCount());
+        ipc.broadcastCalibrations(cal_db.profileNames());
     };
     callbacks.on_set_settings = [&](const DspSettings& updated) {
         const std::string car = snapshotCar();

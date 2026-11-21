@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 namespace irffb {
 
@@ -111,6 +112,22 @@ struct DspSettings
     int32_t prediction_60hz_horizon = 2;  // 60 Hz frames [1..4], default 2 (~33.3 ms)
     float prediction_60hz_strength = 1.0f;// default 1.0 (100%)
     float prediction_60hz_limit = 5.0f;   // default 5.0 Nm
+
+    // Phase 4: Vehicle Calibration profile override (empty string for auto-detection)
+    std::array<char, 64> car_calibration_profile{};
+
+    std::string_view calibrationProfile() const noexcept
+    {
+        return std::string_view(car_calibration_profile.data(),
+                                ::strnlen(car_calibration_profile.data(), car_calibration_profile.size()));
+    }
+
+    void setCalibrationProfile(std::string_view name) noexcept
+    {
+        car_calibration_profile.fill(0);
+        const size_t len = std::min(name.size(), car_calibration_profile.size() - 1);
+        std::copy_n(name.data(), len, car_calibration_profile.data());
+    }
 
     bool isPredictive() const noexcept { return isPredictiveMode(mode); }
     bool is720Hz() const noexcept { return is720HzMode(mode); }
