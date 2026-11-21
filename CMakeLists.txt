@@ -42,6 +42,9 @@ add_library(irffb_dsp STATIC
     src/dsp/effects.cpp
     src/dsp/ffb_engine.cpp
     src/dsp/car_profiles.cpp
+    src/dsp/adaptive_smoother.cpp
+    src/dsp/dynamic_damping.cpp
+    src/dsp/transient_enhancer.cpp
 )
 target_include_directories(irffb_dsp PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src

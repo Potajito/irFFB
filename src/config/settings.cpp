@@ -97,6 +97,38 @@ void applySettingKey(DspSettings& s, std::string_view key, std::string_view val)
             s.curb_recovery = std::stof(std::string(val));
         } else if (key == "curb_reduction") {
             s.curb_reduction = std::stof(std::string(val));
+        } else if (key == "adaptive_smoother_enabled") {
+            s.adaptive_smoother_enabled = parseBool(val, s.adaptive_smoother_enabled);
+        } else if (key == "adaptive_smoother_amount") {
+            s.adaptive_smoother_amount = std::stof(std::string(val));
+        } else if (key == "dynamic_damping_enabled") {
+            s.dynamic_damping_enabled = parseBool(val, s.dynamic_damping_enabled);
+        } else if (key == "dynamic_damping_strength") {
+            s.dynamic_damping_strength = std::stof(std::string(val));
+        } else if (key == "dynamic_damping_accel_thresh") {
+            s.dynamic_damping_accel_thresh = std::stof(std::string(val));
+        } else if (key == "dynamic_damping_max_torque") {
+            s.dynamic_damping_max_torque = std::stof(std::string(val));
+        } else if (key == "transient_enhancer_enabled") {
+            s.transient_enhancer_enabled = parseBool(val, s.transient_enhancer_enabled);
+        } else if (key == "transient_enhancer_cutoff") {
+            s.transient_enhancer_cutoff = std::stof(std::string(val));
+        } else if (key == "transient_enhancer_gain") {
+            s.transient_enhancer_gain = std::stof(std::string(val));
+        } else if (key == "slew_compressor_enabled") {
+            s.slew_compressor_enabled = parseBool(val, s.slew_compressor_enabled);
+        } else if (key == "slew_compressor_threshold") {
+            s.slew_compressor_threshold = std::stof(std::string(val));
+        } else if (key == "slew_compressor_knee") {
+            s.slew_compressor_knee = std::stof(std::string(val));
+        } else if (key == "slew_compressor_ratio") {
+            s.slew_compressor_ratio = std::stof(std::string(val));
+        } else if (key == "slew_compressor_peak_mode") {
+            s.slew_compressor_peak_mode = parseBool(val, s.slew_compressor_peak_mode);
+        } else if (key == "slew_limiter_enabled") {
+            s.slew_limiter_enabled = parseBool(val, s.slew_limiter_enabled);
+        } else if (key == "slew_limiter_limit") {
+            s.slew_limiter_limit = std::stof(std::string(val));
         }
     } catch (...) {
         // Ignore malformed values and keep existing field.
@@ -132,7 +164,23 @@ void writeProfileSection(std::ostream& out, std::string_view section, const DspS
     out << "curb_shock_vel=" << s.curb_shock_vel << '\n';
     out << "curb_duration=" << s.curb_duration << '\n';
     out << "curb_recovery=" << s.curb_recovery << '\n';
-    out << "curb_reduction=" << s.curb_reduction << "\n\n";
+    out << "curb_reduction=" << s.curb_reduction << '\n';
+    out << "adaptive_smoother_enabled=" << (s.adaptive_smoother_enabled ? "true" : "false") << '\n';
+    out << "adaptive_smoother_amount=" << s.adaptive_smoother_amount << '\n';
+    out << "dynamic_damping_enabled=" << (s.dynamic_damping_enabled ? "true" : "false") << '\n';
+    out << "dynamic_damping_strength=" << s.dynamic_damping_strength << '\n';
+    out << "dynamic_damping_accel_thresh=" << s.dynamic_damping_accel_thresh << '\n';
+    out << "dynamic_damping_max_torque=" << s.dynamic_damping_max_torque << '\n';
+    out << "transient_enhancer_enabled=" << (s.transient_enhancer_enabled ? "true" : "false") << '\n';
+    out << "transient_enhancer_cutoff=" << s.transient_enhancer_cutoff << '\n';
+    out << "transient_enhancer_gain=" << s.transient_enhancer_gain << '\n';
+    out << "slew_compressor_enabled=" << (s.slew_compressor_enabled ? "true" : "false") << '\n';
+    out << "slew_compressor_threshold=" << s.slew_compressor_threshold << '\n';
+    out << "slew_compressor_knee=" << s.slew_compressor_knee << '\n';
+    out << "slew_compressor_ratio=" << s.slew_compressor_ratio << '\n';
+    out << "slew_compressor_peak_mode=" << (s.slew_compressor_peak_mode ? "true" : "false") << '\n';
+    out << "slew_limiter_enabled=" << (s.slew_limiter_enabled ? "true" : "false") << '\n';
+    out << "slew_limiter_limit=" << s.slew_limiter_limit << "\n\n";
 }
 
 } // namespace
@@ -175,6 +223,21 @@ DspSettings SettingsManager::clampSettings(DspSettings s) noexcept
     s.curb_duration = std::clamp(s.curb_duration, 0.0f, 5.0f);
     s.curb_recovery = std::clamp(s.curb_recovery, 0.0f, 5.0f);
     s.curb_reduction = std::clamp(s.curb_reduction, 0.0f, 1.0f);
+
+    s.adaptive_smoother_amount = std::clamp(s.adaptive_smoother_amount, 0.0f, 1.0f);
+
+    s.dynamic_damping_strength = std::clamp(s.dynamic_damping_strength, 0.0f, 1.0f);
+    s.dynamic_damping_accel_thresh = std::clamp(s.dynamic_damping_accel_thresh, 0.0f, 10000.0f);
+    s.dynamic_damping_max_torque = std::clamp(s.dynamic_damping_max_torque, 0.0f, 1.0f);
+
+    s.transient_enhancer_cutoff = std::clamp(s.transient_enhancer_cutoff, 0.1f, 180.0f);
+    s.transient_enhancer_gain = std::clamp(s.transient_enhancer_gain, 0.0f, 5.0f);
+
+    s.slew_compressor_threshold = std::clamp(s.slew_compressor_threshold, 0.0f, 1000.0f);
+    s.slew_compressor_knee = std::clamp(s.slew_compressor_knee, 0.0f, 200.0f);
+    s.slew_compressor_ratio = std::clamp(s.slew_compressor_ratio, 1.0f, 20.0f);
+
+    s.slew_limiter_limit = std::clamp(s.slew_limiter_limit, 1.0f, 1500.0f);
 
     return s;
 }

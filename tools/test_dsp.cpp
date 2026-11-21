@@ -441,6 +441,291 @@ void testEmpiricalYawRateUndersteer()
     check(fallback_yaw > 0.20f && fallback_yaw < 0.60f, "Analytical fallback yields realistic yaw rate");
 }
 
+// -------------------------------------------------------------------------
+// Phase 2: Step 2.1 One Euro Adaptive Smoother
+// -------------------------------------------------------------------------
+void testAdaptiveSmoother()
+{
+    // 1. Amount = 0.0: Bit-exact pass-through
+    irffb::AdaptiveSmoother smoother(720.0f, 0.0f, 20.0f);
+    check(!smoother.isEnabled(), "Amount 0.0 is disabled/bypass");
+    checkNear(smoother.floorHz(), 180.0, 1e-3, "Amount 0.0 floor is 180 Hz");
+
+    for (float v : {0.0f, 5.0f, -12.5f, 20.0f, -8.0f}) {
+        const float out = smoother.process(v);
+        checkNear(out, v, 1e-4, "Amount 0.0 passes input bit-exact");
+    }
+
+    // 2. Amount = 0.5: Cutoff floor ~ 13.4 Hz
+    smoother.reset();
+    smoother.setAmount(0.5f);
+    check(smoother.isEnabled(), "Amount 0.5 is enabled");
+    const float expected_floor = std::pow(180.0f, 0.5f);
+    checkNear(smoother.floorHz(), expected_floor, 0.1, "Amount 0.5 floor is sqrt(180) ~ 13.4 Hz");
+
+    // Feed calm signal with 720 Hz alternating jitter: constant 10.0 Nm + 1.0 Nm ripple
+    // At 720 Hz, a ~13.4 Hz low-pass filter should attenuate the ripple by > 80%
+    float min_out = 100.0f;
+    float max_out = -100.0f;
+    for (int i = 0; i < 200; ++i) {
+        const float jitter = (i % 2 == 0) ? 1.0f : -1.0f;
+        const float out = smoother.process(10.0f + jitter);
+        if (i > 50) { // allow initial settling
+            min_out = std::min(min_out, out);
+            max_out = std::max(max_out, out);
+        }
+    }
+    const float ripple = (max_out - min_out) * 0.5f;
+    check(ripple < 0.25f, "AdaptiveSmoother attenuates high-frequency hash by >75% when quiet");
+    checkNear((min_out + max_out) * 0.5f, 10.0, 0.1, "Mean DC level is preserved at 10 Nm");
+
+    // 3. Fast transient response: cutoff adapts up to ~180 Hz on rapid movements
+    smoother.reset();
+    smoother.setAmount(0.8f);
+    // Steady at 0
+    for (int i = 0; i < 20; ++i) {
+        smoother.process(0.0f);
+    }
+    // Step to 20 Nm
+    const float step_out1 = smoother.process(20.0f);
+    const float step_cutoff = smoother.currentCutoffHz();
+    check(step_cutoff > smoother.floorHz() * 2.0f, "Cutoff opens dramatically during fast transient");
+    check(step_out1 > 0.0f, "First step sample responds immediately");
+
+    // 4. Reset cleans state
+    smoother.reset();
+    checkNear(smoother.currentSpeed(), 0.0, 1e-4, "Reset clears speed LPF");
+}
+
+// -------------------------------------------------------------------------
+// Phase 2: Step 2.2 4-Quadrant Dynamic Damping
+// -------------------------------------------------------------------------
+void testDynamicDamping()
+{
+    irffb::DynamicDamping dd(0.20f, 1000.0f, 0.50f);
+    checkNear(dd.strength(), 0.20, 1e-4, "Strength initialized to 0.20");
+    checkNear(dd.accelThreshold(), 1000.0, 1e-2, "Acceleration threshold initialized to 1000 deg/s^2");
+    checkNear(dd.maxDampingFraction(), 0.50, 1e-4, "Max damping fraction initialized to 0.50");
+
+    // 1. Off-track returns 0 damping
+    dd.stepFrame(0.5f, false);
+    check(!dd.isValid(), "Off track leaves state invalid");
+    checkNear(dd.computeDampingTorque(10.0f, 20.0f), 0.0, 1e-5, "Off track damping is zero");
+
+    // 2. Initialize on track
+    dd.stepFrame(0.0f, true);
+    check(dd.isValid(), "First on-track frame validates state");
+
+    // Case A: Driver turning against aligning torque (Quadrant 3: Accelerating against torque)
+    // Wheel moving CCW (steer increases), torque aligns CW (negative Nm)
+    // Frame step: steer goes from 0.0 to 0.1 rad in 1/60s -> vel ~ +6.0 rad/s
+    dd.stepFrame(0.10f, true);
+    check(dd.velocity() > 0.0f, "Wheel velocity is positive (turning CCW)");
+    // Feed opposing aligning torque (-10.0 Nm) at 720 Hz
+    for (int i = 0; i < 15; ++i) {
+        dd.computeDampingTorque(-10.0f, 20.0f);
+    }
+    checkNear(dd.situationalWeight(), 0.0, 0.05,
+              "Driver turning against torque has near-zero situational weight (Quadrant 3)");
+    checkNear(dd.dampingOutput(), 0.0, 0.1,
+              "Driver turning against torque experiences zero damping impediment");
+
+    // Case B: Hands-off snap-back (Quadrant 1: Accelerating with torque)
+    // Wheel moving CCW (velocity > 0), torque pushing CCW (+15.0 Nm > 0), acceleration > 0
+    dd.reset();
+    dd.stepFrame(0.0f, true);
+    dd.stepFrame(0.05f, true); // initial vel ~ 3.0 rad/s
+    dd.stepFrame(0.15f, true); // vel ~ 6.0 rad/s -> acceleration > 0 (speeding up)
+    check(dd.velocity() > 0.0f, "Wheel velocity positive");
+    check(dd.acceleration() > 0.0f, "Wheel accelerating positive");
+
+    // Aligning torque pushing along with velocity (+15.0 Nm)
+    for (int i = 0; i < 30; ++i) {
+        dd.computeDampingTorque(15.0f, 20.0f);
+    }
+    check(dd.situationalWeight() > 0.70f,
+          "Hands-off wheel flinging triggers full damping weight (Quadrant 1)");
+    check(dd.dampingOutput() < 0.0f,
+          "Damping torque strictly opposes wheel velocity (< 0 when vel > 0)");
+
+    // Case C: Driver catching wheel (Quadrant 2: Decelerating with torque)
+    // Wheel moving CCW (vel > 0), but slowing down (acceleration < 0), torque still +15 Nm
+    dd.stepFrame(0.16f, true); // vel drops -> acceleration < 0
+    for (int i = 0; i < 60; ++i) {
+        dd.computeDampingTorque(15.0f, 20.0f);
+    }
+    check(dd.situationalWeight() > 0.35f && dd.situationalWeight() < 0.85f,
+          "Catching wheel transitions toward moderate 0.60 weight (Quadrant 2)");
+
+    // Case D: Max damping torque clamping
+    // Huge wheel speed: 100 rad/s (~16 rev/s)
+    dd.reset();
+    dd.stepFrame(0.0f, true);
+    dd.stepFrame(2.0f, true); // 120 rad/s
+    for (int i = 0; i < 50; ++i) {
+        dd.computeDampingTorque(10.0f, 20.0f);
+    }
+    // Cap is max_damping_fraction * max_force = 0.50 * 20.0 = 10.0 Nm
+    check(std::abs(dd.dampingOutput()) <= 10.05f,
+          "Dynamic damping torque is capped at max_damping_fraction * max_force");
+}
+
+// -------------------------------------------------------------------------
+// Phase 2: Step 2.3 Transient Enhancer & Slew Control
+// -------------------------------------------------------------------------
+void testTransientEnhancer()
+{
+    // 1. Gain = 1.0: Output is bit-exact with input (body LPF + detail deviation)
+    irffb::TransientEnhancer te(7.2f, 1.0f, 720.0f);
+    checkNear(te.cutoff(), 7.2, 1e-4, "Cutoff initialized to 7.2 Hz");
+    checkNear(te.gain(), 1.0, 1e-4, "Gain initialized to 1.0");
+
+    for (int i = 0; i < 100; ++i) {
+        const float in = std::sin(static_cast<float>(i) * 0.1f) * 10.0f;
+        const float out = te.process(in);
+        checkNear(out, in, 1e-4, "TransientEnhancer with Gain 1.0 reconstructs input exactly");
+    }
+
+    // 2. Gain > 1.0 (e.g. 2.0): Attack is amplified
+    te.reset();
+    te.setGain(2.0f);
+    // Calm baseline at 5.0 Nm
+    for (int i = 0; i < 50; ++i) {
+        te.process(5.0f);
+    }
+    // Sudden attack impulse (bump/curb): rises to 15.0 Nm, then returns to 5.0 Nm
+    const float attack_out = te.process(15.0f);
+    check(attack_out > 15.0f, "Attack transient is amplified beyond input magnitude (> 15 Nm)");
+
+    // Trailing pulse edge returns back to 5.0 Nm
+    float prev = attack_out;
+    for (int i = 1; i <= 10; ++i) {
+        const float ramp_down = 15.0f - (10.0f * (static_cast<float>(i) / 10.0f)); // ramps back down to 5.0
+        const float out = te.process(ramp_down);
+        check(out <= prev + 1e-4, "Decay is monotonic towards body reference");
+        prev = out;
+    }
+    // Settle at baseline (7.2 Hz cutoff converges to DC)
+    for (int i = 0; i < 500; ++i) {
+        prev = te.process(5.0f);
+    }
+    checkNear(prev, 5.0, 0.05, "Transient decay converges cleanly back to 5 Nm baseline");
+}
+
+void testSlewCompressorAndLimiter()
+{
+    // 1. SlewLimiter
+    irffb::SlewLimiter sl(360.0f, 720.0f); // 360 Nm/s at 720 Hz = 0.50 Nm/tick
+    // Initial sample
+    checkNear(sl.process(0.0f), 0.0, 1e-5, "First sample initializes output");
+    // Step to 10.0 Nm
+    const float s1 = sl.process(10.0f);
+    checkNear(s1, 0.50, 1e-4, "SlewLimiter step 1 rate capped at 0.50 Nm/tick");
+    const float s2 = sl.process(10.0f);
+    checkNear(s2, 1.00, 1e-4, "SlewLimiter step 2 rate capped at 1.00 Nm");
+
+    // Converges after 20 ticks to 10.0 Nm
+    for (int i = 0; i < 25; ++i) {
+        sl.process(10.0f);
+    }
+    checkNear(sl.currentOutput(), 10.0, 1e-4, "SlewLimiter converges exactly to target");
+
+    // 2. SlewCompressor
+    irffb::SlewCompressor sc(75.0f, 30.0f, 4.0f, true, 720.0f);
+    sc.process(0.0f);
+    // Small delta: 0.02 Nm/tick (below 75 / 720 ~ 0.104 Nm/tick threshold)
+    const float small_out = sc.process(0.02f);
+    checkNear(small_out, 0.02, 1e-4, "Small delta passes under threshold bit-exact");
+
+    // Fast step from 0.02 to 10.0 Nm
+    const float big_out = sc.process(10.0f);
+    check(big_out < 4.0f, "Huge rate of change is compressed significantly across soft knee");
+
+    // Peak mode: falling from peak rides down cleanly
+    sc.process(10.0f);
+    sc.process(10.0f);
+    const float fall_out = sc.process(5.0f);
+    check(fall_out < 10.0f, "Falling peak releases immediately without slew lag");
+}
+
+// -------------------------------------------------------------------------
+// Phase 2: Integrated Pipeline & Cadence Verification
+// -------------------------------------------------------------------------
+void testPhase2IntegratedPipeline()
+{
+    irffb::EffectsProcessor fx;
+    irffb::DspSettings settings;
+    settings.mode = irffb::FfbMode::DirectFilter720;
+    settings.max_force = 20;
+
+    // Enable ALL Phase 2 DSP features simultaneously
+    settings.adaptive_smoother_enabled = true;
+    settings.adaptive_smoother_amount = 0.5f;
+
+    settings.dynamic_damping_enabled = true;
+    settings.dynamic_damping_strength = 0.15f;
+    settings.dynamic_damping_accel_thresh = 1000.0f;
+    settings.dynamic_damping_max_torque = 0.50f;
+
+    settings.transient_enhancer_enabled = true;
+    settings.transient_enhancer_cutoff = 7.2f;
+    settings.transient_enhancer_gain = 1.5f;
+
+    settings.slew_compressor_enabled = true;
+    settings.slew_compressor_threshold = 75.0f;
+    settings.slew_compressor_ratio = 3.0f;
+
+    settings.slew_limiter_enabled = true;
+    settings.slew_limiter_limit = 500.0f;
+
+    settings.soft_limiter_enabled = true;
+    settings.soft_limiter_threshold = 0.85f;
+
+    // Simulate 60 Hz telemetry update
+    irffb::TelemetryFrame frame;
+    frame.speed = 25.0f;
+    frame.v_x = 25.0f;
+    frame.steer = 0.20f;
+    frame.steer_max = 8.0f;
+    frame.is_on_track = true;
+    fx.processTelemetry(frame, settings, nullptr);
+
+    // Run 720 ticks (1 full second at 720 Hz)
+    timespec t0{};
+    timespec t1{};
+    ::clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    bool any_clipped = false;
+    for (int tick = 0; tick < 720; ++tick) {
+        if (tick % 12 == 0) {
+            frame.steer += 0.005f;
+            fx.processTelemetry(frame, settings, nullptr);
+        }
+
+        const float dt_s = 1.0f / 720.0f;
+        const int32_t wheel_x = static_cast<int32_t>(tick * 10);
+        const float damping = fx.computeDamping(wheel_x, 1000000ULL + tick * 1388888ULL, settings);
+
+        const int32_t raw_di = 3000 + static_cast<int32_t>(std::sin(tick * 0.05f) * 4000.0f);
+        bool clipped = false;
+        const int32_t out = fx.finalizeForce(raw_di, damping, settings, clipped, dt_s);
+
+        check(out >= -irffb::kDiMax && out <= irffb::kDiMax, "Final force bounded in [-kDiMax, kDiMax]");
+        if (clipped) any_clipped = true;
+    }
+    (void)any_clipped;
+
+    ::clock_gettime(CLOCK_MONOTONIC, &t1);
+    const uint64_t elapsed_ns = (static_cast<uint64_t>(t1.tv_sec - t0.tv_sec) * 1000000000ULL) +
+                                (t1.tv_nsec - t0.tv_nsec);
+    const double elapsed_us = static_cast<double>(elapsed_ns) / 1000.0;
+    const double us_per_tick = elapsed_us / 720.0;
+
+    std::printf("  Phase 2 pipeline: 720 ticks in %.1f us (%.2f us/tick, real-time limit 1380 us)\n",
+                elapsed_us, us_per_tick);
+    check(us_per_tick < 50.0, "Per-tick DSP pipeline execution takes < 50 us (real-time safe)");
+}
+
 } // namespace
 
 int main()
@@ -458,8 +743,16 @@ int main()
     testCrashAndCurbProtection();
     testEmpiricalYawRateUndersteer();
 
+    // Marvin's Algorithms (Phase 2)
+    std::printf("Running irFFB Marvin Phase 2 unit tests...\n");
+    testAdaptiveSmoother();
+    testDynamicDamping();
+    testTransientEnhancer();
+    testSlewCompressorAndLimiter();
+    testPhase2IntegratedPipeline();
+
     if (g_failures == 0) {
-        std::printf("ALL DSP & MARVIN PHASE 1 TESTS PASSED!\n");
+        std::printf("ALL DSP & MARVIN PHASE 1 + 2 TESTS PASSED!\n");
         return 0;
     }
     std::fprintf(stderr, "%d test(s) FAILED.\n", g_failures);

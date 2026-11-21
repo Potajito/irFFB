@@ -1,8 +1,11 @@
 #pragma once
 
+#include "dsp/adaptive_smoother.h"
 #include "dsp/car_profiles.h"
+#include "dsp/dynamic_damping.h"
 #include "dsp/fir_filters.h"
 #include "dsp/mathz.h"
+#include "dsp/transient_enhancer.h"
 
 #include <algorithm>
 #include <array>
@@ -63,6 +66,30 @@ struct DspSettings
     float curb_recovery = 0.2f;         // Seconds to ramp linearly back to 1.0
     float curb_reduction = 0.75f;       // Attenuation fraction [0.0..1.0] (0.75 = 75% cut)
 
+    // Phase 2: Step 2.1 Adaptive Smoother (One Euro filter)
+    bool adaptive_smoother_enabled = false;
+    float adaptive_smoother_amount = 0.0f; // [0.0..1.0] (0 = bypass, 1 = max smoothing)
+
+    // Phase 2: Step 2.2 4-Quadrant Dynamic Damping
+    bool dynamic_damping_enabled = false;
+    float dynamic_damping_strength = 0.10f;       // [0.0..1.0] fraction of wheel force per rev/s
+    float dynamic_damping_accel_thresh = 1000.0f; // deg/s^2
+    float dynamic_damping_max_torque = 0.50f;     // [0.0..1.0] fraction of wheel force
+
+    // Phase 2: Step 2.3 Transient Enhancer & Slew Control
+    bool transient_enhancer_enabled = false;
+    float transient_enhancer_cutoff = 7.2f; // Hz [0.1..180.0]
+    float transient_enhancer_gain = 1.0f;   // [0.0..5.0]
+
+    bool slew_compressor_enabled = false;
+    float slew_compressor_threshold = 75.0f; // Nm/s [1.0..1000.0]
+    float slew_compressor_knee = 30.0f;      // Nm/s [0.0..200.0]
+    float slew_compressor_ratio = 3.0f;      // [1.0..20.0]
+    bool slew_compressor_peak_mode = true;
+
+    bool slew_limiter_enabled = false;
+    float slew_limiter_limit = 360.0f;       // Nm/s [1.0..1500.0]
+
     float scaleFactor() const noexcept;
     int32_t minForceDi() const noexcept;
     float bumpsFactor() const noexcept;
@@ -119,13 +146,15 @@ public:
                          uint64_t timestamp_ns,
                          const DspSettings& settings);
 
-    // Applies protection attenuation, soft-knee compression (MathZ.Compression),
+    // Applies protection attenuation, transient enhancement, adaptive smoothing,
+    // slew compression/limiting, soft-knee compression (MathZ.Compression),
     // IR_MAX clamping, parked reduction, min_force deadzone boost,
     // adds damping, and clamps final output to [-kDiMax, kDiMax].
     int32_t finalizeForce(int32_t mag_di,
                           float damping_di,
                           const DspSettings& settings,
-                          bool& out_clipped) const noexcept;
+                          bool& out_clipped,
+                          float dt_s = 0.0f) noexcept;
 
     int32_t scaleTorque(float torque_nm, const DspSettings& settings) const noexcept;
 
@@ -147,6 +176,22 @@ public:
     float lastExpectedYawRate() const noexcept { return last_expected_yaw_rate_; }
     float lastDeltaYawRate() const noexcept { return last_delta_yaw_rate_; }
     float lastUndersteerEffect() const noexcept { return last_understeer_effect_; }
+
+    // Phase 2 module accessors
+    AdaptiveSmoother& adaptiveSmoother() noexcept { return adaptive_smoother_; }
+    const AdaptiveSmoother& adaptiveSmoother() const noexcept { return adaptive_smoother_; }
+
+    DynamicDamping& dynamicDamping() noexcept { return dynamic_damping_; }
+    const DynamicDamping& dynamicDamping() const noexcept { return dynamic_damping_; }
+
+    TransientEnhancer& transientEnhancer() noexcept { return transient_enhancer_; }
+    const TransientEnhancer& transientEnhancer() const noexcept { return transient_enhancer_; }
+
+    SlewCompressor& slewCompressor() noexcept { return slew_compressor_; }
+    const SlewCompressor& slewCompressor() const noexcept { return slew_compressor_; }
+
+    SlewLimiter& slewLimiter() noexcept { return slew_limiter_; }
+    const SlewLimiter& slewLimiter() const noexcept { return slew_limiter_; }
 
 private:
     float lf_shock_defl_last_ = kShockDeflSentinel;
@@ -181,7 +226,15 @@ private:
     float last_delta_yaw_rate_ = 0.0f;
     float last_understeer_effect_ = 0.0f;
 
+    // Phase 2 DSP modules
+    AdaptiveSmoother adaptive_smoother_{};
+    DynamicDamping dynamic_damping_{};
+    TransientEnhancer transient_enhancer_{};
+    SlewCompressor slew_compressor_{};
+    SlewLimiter slew_limiter_{};
+
     // Damping state
+    float last_force_nm_ = 0.0f;
     std::array<float, kDirectInterpSamples> vel_{};
     std::array<float, 4> fd_{};
     size_t vel_idx_ = 0;

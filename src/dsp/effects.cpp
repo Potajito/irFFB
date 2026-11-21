@@ -65,6 +65,13 @@ void EffectsProcessor::reset()
     last_delta_yaw_rate_ = 0.0f;
     last_understeer_effect_ = 0.0f;
 
+    adaptive_smoother_.reset();
+    dynamic_damping_.reset();
+    transient_enhancer_.reset();
+    slew_compressor_.reset();
+    slew_limiter_.reset();
+    last_force_nm_ = 0.0f;
+
     vel_.fill(0.0f);
     fd_.fill(0.0f);
     vel_idx_ = 0;
@@ -128,6 +135,9 @@ void EffectsProcessor::processTelemetry(const TelemetryFrame& frame,
                                         const EmpiricalCalibrationProfile* empirical_profile)
 {
     float yaw = 0.0f;
+
+    // Step 2.2: 4-Quadrant Dynamic Damping frame kinematics tracking
+    dynamic_damping_.stepFrame(frame.steer, frame.is_on_track);
 
     // Protection trigger checks (latched on incoming 60 Hz frame)
     if (frame.is_on_track) {
@@ -329,16 +339,12 @@ float EffectsProcessor::computeDamping(int32_t wheel_x,
                                        uint64_t timestamp_ns,
                                        const DspSettings& settings)
 {
-    if (settings.damping == 0.0f && !near_stops_) {
-        last_damping_ns_ = timestamp_ns;
-        last_wheel_x_ = wheel_x;
-        return 0.0f;
-    }
-
+    float dt_s = 1.0f / 720.0f;
     if (last_damping_ns_ != 0 && timestamp_ns > last_damping_ns_) {
         const double dt_us = static_cast<double>(timestamp_ns - last_damping_ns_) / 1000.0;
         if (dt_us > 0.0) {
             vel_[vel_idx_] = static_cast<float>(wheel_x - last_wheel_x_) / static_cast<float>(dt_us);
+            dt_s = static_cast<float>(dt_us * 1e-6);
         }
     }
 
@@ -363,21 +369,77 @@ float EffectsProcessor::computeDamping(int32_t wheel_x,
         fd_idx_ = 0;
     }
 
-    float d = (fd_[0] + fd_[1] + fd_[2] + fd_[3]) * 0.25f;
-    if (near_stops_) {
-        d *= kDampingMultiplierStops;
-    } else {
-        d *= kDampingMultiplier * std::clamp(settings.damping, 0.0f, 100.0f);
+    const float d = (fd_[0] + fd_[1] + fd_[2] + fd_[3]) * 0.25f;
+    const float stops_d = near_stops_ ? (d * kDampingMultiplierStops) : 0.0f;
+
+    // Step 2.2: 4-Quadrant Dynamic Damping
+    if (settings.dynamic_damping_enabled) {
+        dynamic_damping_.configure(
+            settings.dynamic_damping_strength,
+            settings.dynamic_damping_accel_thresh,
+            settings.dynamic_damping_max_torque
+        );
+        const float max_force_nm = static_cast<float>(settings.max_force);
+        const float dyn_d_nm = dynamic_damping_.computeDampingTorque(
+            last_force_nm_,
+            max_force_nm,
+            dt_s
+        );
+        const float dyn_d_di = dyn_d_nm * settings.scaleFactor();
+        return dyn_d_di + stops_d;
     }
-    return d;
+
+    if (near_stops_) {
+        return stops_d;
+    }
+    return d * kDampingMultiplier * std::clamp(settings.damping, 0.0f, 100.0f);
 }
 
 int32_t EffectsProcessor::finalizeForce(int32_t mag_di,
                                         float damping_di,
                                         const DspSettings& settings,
-                                        bool& out_clipped) const noexcept
+                                        bool& out_clipped,
+                                        float dt_s) noexcept
 {
     out_clipped = false;
+    if (dt_s <= 0.0f) {
+        dt_s = (settings.mode == FfbMode::DirectFilter720) ? (1.0f / 720.0f) : (1.0f / 360.0f);
+    }
+    const float scale_factor = settings.scaleFactor();
+    float torque_nm = (scale_factor > 0.0f) ? (static_cast<float>(mag_di) / scale_factor) : 0.0f;
+
+    // Step 2.3: Transient Enhancer (extracts and accentuates attacks without ringing decay)
+    if (settings.transient_enhancer_enabled) {
+        transient_enhancer_.setCutoff(settings.transient_enhancer_cutoff);
+        transient_enhancer_.setGain(settings.transient_enhancer_gain);
+        torque_nm = transient_enhancer_.process(torque_nm, dt_s);
+    }
+
+    // Step 2.1: Adaptive Smoother (One Euro filter)
+    if (settings.adaptive_smoother_enabled && settings.adaptive_smoother_amount > 0.0f) {
+        adaptive_smoother_.setAmount(settings.adaptive_smoother_amount);
+        torque_nm = adaptive_smoother_.process(torque_nm, dt_s);
+    }
+
+    // Step 2.3: Slew Compressor
+    if (settings.slew_compressor_enabled) {
+        slew_compressor_.configure(
+            settings.slew_compressor_threshold,
+            settings.slew_compressor_knee,
+            settings.slew_compressor_ratio,
+            settings.slew_compressor_peak_mode
+        );
+        torque_nm = slew_compressor_.process(torque_nm, dt_s);
+    }
+
+    // Step 2.3: Slew Limiter
+    if (settings.slew_limiter_enabled) {
+        slew_limiter_.setLimit(settings.slew_limiter_limit);
+        torque_nm = slew_limiter_.process(torque_nm, dt_s);
+    }
+
+    last_force_nm_ = torque_nm;
+    mag_di = static_cast<int32_t>(std::round(torque_nm * scale_factor));
 
     // Step 1.2: Apply crash & curb protection attenuation
     if (protection_scale_ < 1.0f) {

@@ -149,7 +149,7 @@ void FfbEngine::processPacketRealtime(int32_t raw_force_di,
         }
 
         bool clipped = false;
-        const int32_t final_force = effects_.finalizeForce(samples[i], damping_di, settings, clipped);
+        const int32_t final_force = effects_.finalizeForce(samples[i], damping_di, settings, clipped, dt_s);
         ++total_samples_;
         if (clipped) {
             ++clipped_samples_;

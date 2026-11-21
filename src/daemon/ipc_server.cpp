@@ -393,7 +393,7 @@ std::string IpcServer::serializeTelemetry(const IpcTelemetryState& state)
 
 std::string IpcServer::serializeSettings(std::string_view car, const DspSettings& s)
 {
-    char buf[2048];
+    char buf[4096];
     const std::string car_esc = jsonEscape(car);
     std::snprintf(
         buf,
@@ -406,7 +406,14 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         "\"crash_protection_enabled\":%s,\"crash_long_g\":%.2f,\"crash_lat_g\":%.2f,"
         "\"crash_duration\":%.2f,\"crash_recovery\":%.2f,\"crash_reduction\":%.2f,"
         "\"curb_protection_enabled\":%s,\"curb_shock_vel\":%.2f,\"curb_duration\":%.2f,"
-        "\"curb_recovery\":%.2f,\"curb_reduction\":%.2f}\n",
+        "\"curb_recovery\":%.2f,\"curb_reduction\":%.2f,"
+        "\"adaptive_smoother_enabled\":%s,\"adaptive_smoother_amount\":%.2f,"
+        "\"dynamic_damping_enabled\":%s,\"dynamic_damping_strength\":%.2f,"
+        "\"dynamic_damping_accel_thresh\":%.2f,\"dynamic_damping_max_torque\":%.2f,"
+        "\"transient_enhancer_enabled\":%s,\"transient_enhancer_cutoff\":%.2f,\"transient_enhancer_gain\":%.2f,"
+        "\"slew_compressor_enabled\":%s,\"slew_compressor_threshold\":%.2f,\"slew_compressor_knee\":%.2f,"
+        "\"slew_compressor_ratio\":%.2f,\"slew_compressor_peak_mode\":%s,"
+        "\"slew_limiter_enabled\":%s,\"slew_limiter_limit\":%.2f}\n",
         car_esc.c_str(),
         (s.mode == FfbMode::DirectFilter360) ? 360 : 720,
         s.max_force,
@@ -433,7 +440,23 @@ std::string IpcServer::serializeSettings(std::string_view car, const DspSettings
         static_cast<double>(s.curb_shock_vel),
         static_cast<double>(s.curb_duration),
         static_cast<double>(s.curb_recovery),
-        static_cast<double>(s.curb_reduction));
+        static_cast<double>(s.curb_reduction),
+        s.adaptive_smoother_enabled ? "true" : "false",
+        static_cast<double>(s.adaptive_smoother_amount),
+        s.dynamic_damping_enabled ? "true" : "false",
+        static_cast<double>(s.dynamic_damping_strength),
+        static_cast<double>(s.dynamic_damping_accel_thresh),
+        static_cast<double>(s.dynamic_damping_max_torque),
+        s.transient_enhancer_enabled ? "true" : "false",
+        static_cast<double>(s.transient_enhancer_cutoff),
+        static_cast<double>(s.transient_enhancer_gain),
+        s.slew_compressor_enabled ? "true" : "false",
+        static_cast<double>(s.slew_compressor_threshold),
+        static_cast<double>(s.slew_compressor_knee),
+        static_cast<double>(s.slew_compressor_ratio),
+        s.slew_compressor_peak_mode ? "true" : "false",
+        s.slew_limiter_enabled ? "true" : "false",
+        static_cast<double>(s.slew_limiter_limit));
     return std::string(buf);
 }
 
@@ -610,6 +633,54 @@ DspSettings IpcServer::applySettingsPatch(const DspSettings& base, std::string_v
     }
     if (extractJsonNumber(json, "curb_reduction", num)) {
         s.curb_reduction = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "adaptive_smoother_enabled", flag)) {
+        s.adaptive_smoother_enabled = flag;
+    }
+    if (extractJsonNumber(json, "adaptive_smoother_amount", num)) {
+        s.adaptive_smoother_amount = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "dynamic_damping_enabled", flag)) {
+        s.dynamic_damping_enabled = flag;
+    }
+    if (extractJsonNumber(json, "dynamic_damping_strength", num)) {
+        s.dynamic_damping_strength = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "dynamic_damping_accel_thresh", num)) {
+        s.dynamic_damping_accel_thresh = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "dynamic_damping_max_torque", num)) {
+        s.dynamic_damping_max_torque = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "transient_enhancer_enabled", flag)) {
+        s.transient_enhancer_enabled = flag;
+    }
+    if (extractJsonNumber(json, "transient_enhancer_cutoff", num)) {
+        s.transient_enhancer_cutoff = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "transient_enhancer_gain", num)) {
+        s.transient_enhancer_gain = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "slew_compressor_enabled", flag)) {
+        s.slew_compressor_enabled = flag;
+    }
+    if (extractJsonNumber(json, "slew_compressor_threshold", num)) {
+        s.slew_compressor_threshold = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "slew_compressor_knee", num)) {
+        s.slew_compressor_knee = static_cast<float>(num);
+    }
+    if (extractJsonNumber(json, "slew_compressor_ratio", num)) {
+        s.slew_compressor_ratio = static_cast<float>(num);
+    }
+    if (extractJsonBool(json, "slew_compressor_peak_mode", flag)) {
+        s.slew_compressor_peak_mode = flag;
+    }
+    if (extractJsonBool(json, "slew_limiter_enabled", flag)) {
+        s.slew_limiter_enabled = flag;
+    }
+    if (extractJsonNumber(json, "slew_limiter_limit", num)) {
+        s.slew_limiter_limit = static_cast<float>(num);
     }
 
     return SettingsManager::clampSettings(s);

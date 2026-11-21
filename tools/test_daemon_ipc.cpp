@@ -76,6 +76,28 @@ void testSettingsPersistence()
     def.curb_duration = 0.12f;
     def.curb_recovery = 0.20f;
     def.curb_reduction = 0.60f;
+
+    def.adaptive_smoother_enabled = true;
+    def.adaptive_smoother_amount = 0.35f;
+
+    def.dynamic_damping_enabled = true;
+    def.dynamic_damping_strength = 0.25f;
+    def.dynamic_damping_accel_thresh = 1500.0f;
+    def.dynamic_damping_max_torque = 0.40f;
+
+    def.transient_enhancer_enabled = true;
+    def.transient_enhancer_cutoff = 8.5f;
+    def.transient_enhancer_gain = 1.75f;
+
+    def.slew_compressor_enabled = true;
+    def.slew_compressor_threshold = 85.0f;
+    def.slew_compressor_knee = 25.0f;
+    def.slew_compressor_ratio = 4.5f;
+    def.slew_compressor_peak_mode = true;
+
+    def.slew_limiter_enabled = true;
+    def.slew_limiter_limit = 450.0f;
+
     mgr.setDefaultProfile(def);
 
     DspSettings mx5 = def;
@@ -123,6 +145,27 @@ void testSettingsPersistence()
     assert(std::fabs(loaded.defaultProfile().curb_duration - 0.12f) < 1e-4f);
     assert(std::fabs(loaded.defaultProfile().curb_recovery - 0.20f) < 1e-4f);
     assert(std::fabs(loaded.defaultProfile().curb_reduction - 0.60f) < 1e-4f);
+
+    assert(loaded.defaultProfile().adaptive_smoother_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().adaptive_smoother_amount - 0.35f) < 1e-4f);
+
+    assert(loaded.defaultProfile().dynamic_damping_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().dynamic_damping_strength - 0.25f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().dynamic_damping_accel_thresh - 1500.0f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().dynamic_damping_max_torque - 0.40f) < 1e-4f);
+
+    assert(loaded.defaultProfile().transient_enhancer_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().transient_enhancer_cutoff - 8.5f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().transient_enhancer_gain - 1.75f) < 1e-4f);
+
+    assert(loaded.defaultProfile().slew_compressor_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().slew_compressor_threshold - 85.0f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().slew_compressor_knee - 25.0f) < 1e-4f);
+    assert(std::fabs(loaded.defaultProfile().slew_compressor_ratio - 4.5f) < 1e-4f);
+    assert(loaded.defaultProfile().slew_compressor_peak_mode == true);
+
+    assert(loaded.defaultProfile().slew_limiter_enabled == true);
+    assert(std::fabs(loaded.defaultProfile().slew_limiter_limit - 450.0f) < 1e-4f);
 
     std::filesystem::remove(tmp_ini);
     std::printf("  [PASS] SettingsManager INI persistence & clamping\n");
@@ -174,7 +217,12 @@ void testIpcRoundTrip()
     // Send ping + set_settings + get_state + reset_clip
     const char* cmds =
         "{\"type\":\"ping\"}\n"
-        "{\"type\":\"set_settings\",\"max_force\":65,\"sop\":42.5,\"use_360\":false,\"soft_limiter_enabled\":true,\"soft_limiter_threshold\":0.80,\"crash_protection_enabled\":true,\"crash_reduction\":0.75}\n"
+        "{\"type\":\"set_settings\",\"max_force\":65,\"sop\":42.5,\"use_360\":false,\"soft_limiter_enabled\":true,\"soft_limiter_threshold\":0.80,\"crash_protection_enabled\":true,\"crash_reduction\":0.75,"
+        "\"adaptive_smoother_enabled\":true,\"adaptive_smoother_amount\":0.40,"
+        "\"dynamic_damping_enabled\":true,\"dynamic_damping_strength\":0.30,\"dynamic_damping_accel_thresh\":1200.0,"
+        "\"transient_enhancer_enabled\":true,\"transient_enhancer_gain\":2.0,"
+        "\"slew_compressor_enabled\":true,\"slew_compressor_threshold\":90.0,"
+        "\"slew_limiter_enabled\":true,\"slew_limiter_limit\":400.0}\n"
         "{\"type\":\"get_state\"}\n"
         "{\"type\":\"reset_clip\"}\n";
     const ssize_t wn = ::send(client, cmds, std::strlen(cmds), 0);
@@ -191,6 +239,11 @@ void testIpcRoundTrip()
     assert(rx.find("\"use_360\":false") != std::string::npos);
     assert(rx.find("\"soft_limiter_enabled\":true") != std::string::npos);
     assert(rx.find("\"crash_protection_enabled\":true") != std::string::npos);
+    assert(rx.find("\"adaptive_smoother_enabled\":true") != std::string::npos);
+    assert(rx.find("\"dynamic_damping_enabled\":true") != std::string::npos);
+    assert(rx.find("\"transient_enhancer_enabled\":true") != std::string::npos);
+    assert(rx.find("\"slew_compressor_enabled\":true") != std::string::npos);
+    assert(rx.find("\"slew_limiter_enabled\":true") != std::string::npos);
     assert(rx.find("\"type\":\"telemetry\"") != std::string::npos);
     assert(rx.find("\"rpm\":7200.0") != std::string::npos);
     assert(active_settings.max_force == 65);
@@ -200,6 +253,17 @@ void testIpcRoundTrip()
     assert(std::fabs(active_settings.soft_limiter_threshold - 0.80f) < 1e-4f);
     assert(active_settings.crash_protection_enabled == true);
     assert(std::fabs(active_settings.crash_reduction - 0.75f) < 1e-4f);
+    assert(active_settings.adaptive_smoother_enabled == true);
+    assert(std::fabs(active_settings.adaptive_smoother_amount - 0.40f) < 1e-4f);
+    assert(active_settings.dynamic_damping_enabled == true);
+    assert(std::fabs(active_settings.dynamic_damping_strength - 0.30f) < 1e-4f);
+    assert(std::fabs(active_settings.dynamic_damping_accel_thresh - 1200.0f) < 1e-4f);
+    assert(active_settings.transient_enhancer_enabled == true);
+    assert(std::fabs(active_settings.transient_enhancer_gain - 2.0f) < 1e-4f);
+    assert(active_settings.slew_compressor_enabled == true);
+    assert(std::fabs(active_settings.slew_compressor_threshold - 90.0f) < 1e-4f);
+    assert(active_settings.slew_limiter_enabled == true);
+    assert(std::fabs(active_settings.slew_limiter_limit - 400.0f) < 1e-4f);
     assert(reset_clip_called);
 
     ::close(client);
