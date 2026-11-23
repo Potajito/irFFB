@@ -585,6 +585,7 @@ def test_tab_naming_and_tooltips(qapp: QApplication) -> None:
     assert win._tabs.tabText(3) == "Vehicle Calibration"
 
     # 2. Verify main window tooltips
+    assert win._version_lbl.toolTip() != ""
     assert win._use_360_cb.toolTip() != ""
     assert win._reduce_parked_cb.toolTip() != ""
     assert win._min_to_tray_cb.toolTip() != ""
@@ -710,6 +711,20 @@ def test_slider_no_scroll_wheel_and_geometry(qapp: QApplication) -> None:
     slider._spin.wheelEvent(wheel_event_spin)
     assert wheel_event_spin.isAccepted() is False
     assert slider.value() == initial_val
+
+
+def test_main_window_version_display(qapp: QApplication) -> None:
+    """Verify that the version number is displayed under the app title in the main window."""
+    from versioning import APP_VERSION
+
+    client = IpcClient(socket_path="/tmp/test_version_ui.sock", reconnect_interval_ms=60000)
+    win = MainWindow(client)
+
+    assert hasattr(win, "_version_lbl")
+    assert win._version_lbl.objectName() == "appVersion"
+    assert win._version_lbl.text() == f"v{APP_VERSION}"
+    assert win._version_lbl.toolTip() == f"irFFB Linux Version {APP_VERSION}"
+
 
 
 

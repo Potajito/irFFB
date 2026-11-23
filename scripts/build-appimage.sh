@@ -116,6 +116,7 @@ echo "[appimage] 4/5 Bundling irffb-gui with PyInstaller..."
     --collect-submodules tabs \
     --hidden-import ipc_client \
     --hidden-import system_integration \
+    --hidden-import versioning \
     --distpath "${PYI_DIR}/dist" \
     --workpath "${PYI_DIR}/work" \
     --specpath "${PYI_DIR}" \
@@ -137,6 +138,10 @@ cp "${ROOT_DIR}/scripts/irffb-proton" "${APPDIR}/usr/bin/irffb-proton"
 chmod +x "${APPDIR}/usr/bin/irffb-proton"
 mkdir -p "${APPDIR}/usr/share/irffb"
 cp "${ROOT_DIR}/udev/99-irffb-uinput.rules" "${APPDIR}/usr/share/irffb/99-irffb-uinput.rules"
+if [[ -f "${ROOT_DIR}/VERSION" ]]; then
+    cp "${ROOT_DIR}/VERSION" "${APPDIR}/usr/share/irffb/VERSION"
+    cp "${ROOT_DIR}/VERSION" "${APPDIR}/VERSION"
+fi
 if [[ -f "${ROOT_DIR}/data/car_calibrations.bin" ]]; then
     cp "${ROOT_DIR}/data/car_calibrations.bin" "${APPDIR}/usr/share/irffb/car_calibrations.bin"
 fi

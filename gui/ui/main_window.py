@@ -34,6 +34,7 @@ from tabs.predictor_tab import PredictorTab
 from ui.meters import LiveTelemetryPanel
 from ui.sliders import SliderSpec, TuningSlider
 from ui.system_setup import SystemSetupDialog
+from versioning import APP_VERSION
 
 DARK_STYLESHEET = """
 QMainWindow, QDialog, QWidget#centralWidget {
@@ -76,6 +77,13 @@ QLabel#appTitle {
     font-size: 18px;
     font-weight: 700;
     color: #f8fafc;
+}
+
+QLabel#appVersion {
+    font-size: 11px;
+    font-weight: 500;
+    color: #94a3b8;
+    letter-spacing: 0.5px;
 }
 
 QLabel#sectionTitle {
@@ -578,17 +586,27 @@ class MainWindow(QMainWindow):
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
 
+        title_box = QVBoxLayout()
+        title_box.setSpacing(1)
+
         title = QLabel("irFFB Linux", self)
         title.setObjectName("appTitle")
+
+        self._version_lbl = QLabel(f"v{APP_VERSION}", self)
+        self._version_lbl.setObjectName("appVersion")
+        self._version_lbl.setToolTip(f"irFFB Linux Version {APP_VERSION}")
+
+        title_box.addWidget(title)
+        title_box.addWidget(self._version_lbl)
 
         self._setup_btn = QPushButton("System Setup...", self)
         self._setup_btn.setObjectName("secondaryButton")
         self._setup_btn.setToolTip("Open Linux System Setup to manage udev permissions, daemon service, and Proton wheel hiding.")
         self._setup_btn.clicked.connect(self._open_system_setup)
 
-        top_row.addWidget(title)
+        top_row.addLayout(title_box)
         top_row.addStretch(1)
-        top_row.addWidget(self._setup_btn)
+        top_row.addWidget(self._setup_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         pills_row = QHBoxLayout()
         pills_row.setSpacing(8)
