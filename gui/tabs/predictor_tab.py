@@ -205,6 +205,7 @@ class PredictorTab(QWidget):
 
         self._lead_badge = QLabel("OPTIMAL (Zero-Delay Physics)", card)
         self._lead_badge.setObjectName("pillOk")
+        self._lead_badge.setToolTip("Shows current telemetry latency lead compensation relative to raw zero-delay physics.")
 
         top_row.addWidget(title)
         top_row.addStretch(1)
@@ -213,6 +214,7 @@ class PredictorTab(QWidget):
         layout.addLayout(top_row)
 
         self._gauge = LatencyLeadGauge(card)
+        self._gauge.setToolTip("Visual gauge displaying telemetry lead time (ideal target: ~16.7 ms to eliminate telemetry delay).")
         layout.addWidget(self._gauge)
 
         scale_row = QHBoxLayout()
@@ -242,6 +244,9 @@ class PredictorTab(QWidget):
 
         self._pred_360_cb = QCheckBox("Enable 360 Hz Prediction", card)
         self._pred_360_cb.setChecked(False)
+        self._pred_360_cb.setToolTip(
+            "Enable 360 Hz NLMS Predictor: Extrapolates 360 Hz telemetry torque ahead in time (typically ~16.7 ms) to eliminate telemetry buffer delay in Marvin mode."
+        )
         self._pred_360_cb.toggled.connect(lambda c: self._on_checkbox_toggled("prediction_enabled", c))
         self._checkboxes["prediction_enabled"] = self._pred_360_cb
 
@@ -281,6 +286,9 @@ class PredictorTab(QWidget):
 
         self._pred_60_cb = QCheckBox("Enable 60 Hz Prediction", card)
         self._pred_60_cb.setChecked(False)
+        self._pred_60_cb.setToolTip(
+            "Enable 60 Hz DirectInput Predictor: Projects 60 Hz DirectInput rack forces forward by 1–4 frames using vehicle kinematics to reduce input delay in Direct Filter mode."
+        )
         self._pred_60_cb.toggled.connect(lambda c: self._on_checkbox_toggled("prediction_60hz", c))
         self._checkboxes["prediction_60hz"] = self._pred_60_cb
 

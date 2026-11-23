@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QHBoxLayout,
@@ -13,6 +14,20 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+class NonScrollSlider(QSlider):
+    """QSlider that ignores mouse wheel events to prevent accidental value changes while scrolling."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()
+
+
+class NonScrollDoubleSpinBox(QDoubleSpinBox):
+    """QDoubleSpinBox that ignores mouse wheel events to prevent accidental value changes while scrolling."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()
 
 
 @dataclass(frozen=True)
@@ -42,8 +57,8 @@ class TuningSlider(QWidget):
         self._syncing = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 2, 0, 2)
-        root.setSpacing(4)
+        root.setContentsMargins(0, 4, 0, 4)
+        root.setSpacing(6)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -51,11 +66,8 @@ class TuningSlider(QWidget):
 
         self._label = QLabel(spec.label, self)
         self._label.setObjectName("sliderLabel")
-        if spec.description:
-            self._label.setToolTip(spec.description)
-            self.setToolTip(spec.description)
 
-        self._spin = QDoubleSpinBox(self)
+        self._spin = NonScrollDoubleSpinBox(self)
         self._spin.setObjectName("sliderSpin")
         self._spin.setDecimals(spec.decimals)
         self._spin.setRange(spec.minimum, spec.maximum)
@@ -66,11 +78,19 @@ class TuningSlider(QWidget):
         self._spin.setFixedWidth(96)
         self._spin.setAlignment(Qt.AlignmentFlag.AlignRight)
 
+        if spec.description:
+            self.setToolTip(spec.description)
+            self._label.setToolTip(spec.description)
+            self._spin.setToolTip(spec.description)
+
         header.addWidget(self._label, 1)
         header.addWidget(self._spin, 0)
 
-        self._slider = QSlider(Qt.Orientation.Horizontal, self)
+        self._slider = NonScrollSlider(Qt.Orientation.Horizontal, self)
         self._slider.setObjectName("tuningSlider")
+        self._slider.setMinimumHeight(24)
+        if spec.description:
+            self._slider.setToolTip(spec.description)
         self._slider.setRange(
             round(spec.minimum * self._scale),
             round(spec.maximum * self._scale),

@@ -141,6 +141,7 @@ class CalibrationTab(QWidget):
 
         self._cal_status_badge = QLabel("Analytical Model", card)
         self._cal_status_badge.setObjectName("pillWarn")
+        self._cal_status_badge.setToolTip("Status of vehicle calibration: Empirical Vehicle Profile loaded or Analytical Model fallback.")
 
         header.addWidget(title)
         header.addStretch(1)
@@ -156,6 +157,7 @@ class CalibrationTab(QWidget):
 
         self._search_edit = QLineEdit(card)
         self._search_edit.setPlaceholderText("Search 100+ vehicles (e.g. Porsche, GT3, Dallara, MX-5)...")
+        self._search_edit.setToolTip("Filter vehicle list by model name or class (e.g. GT3, Porsche, Dallara).")
         self._search_edit.textChanged.connect(self._on_search_changed)
 
         filter_row.addWidget(search_lbl)
@@ -171,6 +173,7 @@ class CalibrationTab(QWidget):
 
         self._profile_combo = QComboBox(card)
         self._profile_combo.setMinimumHeight(28)
+        self._profile_combo.setToolTip("Select vehicle calibration profile to map non-linear understeer cues and tire scrub falloff.")
         self._profile_combo.currentIndexChanged.connect(self._on_profile_selected)
 
         combo_row.addWidget(prof_lbl)
@@ -217,6 +220,7 @@ class CalibrationTab(QWidget):
 
         self._deviation_lbl = QLabel("Δ Yaw Rate: 0.00 deg/s/kph", card)
         self._deviation_lbl.setObjectName("monoValue")
+        self._deviation_lbl.setToolTip("Real-time telemetry yaw rate deviation from the expected baseline vehicle response.")
 
         header.addWidget(title)
         header.addStretch(1)
@@ -224,6 +228,7 @@ class CalibrationTab(QWidget):
         layout.addLayout(header)
 
         self._meter = YawRateDeviationWidget(card)
+        self._meter.setToolTip("Live deviation meter showing understeer (left) vs neutral vs oversteer yaw slip (right).")
         layout.addWidget(self._meter)
 
         labels_row = QHBoxLayout()
@@ -244,12 +249,15 @@ class CalibrationTab(QWidget):
 
         self._norm_yaw_lbl = QLabel("Actual: — deg/s/kph", card)
         self._norm_yaw_lbl.setObjectName("monoMuted")
+        self._norm_yaw_lbl.setToolTip("Current normalized yaw rate from telemetry (deg/s per kph).")
 
         self._exp_yaw_lbl = QLabel("Expected: — deg/s/kph", card)
         self._exp_yaw_lbl.setObjectName("monoMuted")
+        self._exp_yaw_lbl.setToolTip("Calibrated expected yaw rate for the current steering angle (deg/s per kph).")
 
         self._falloff_lbl = QLabel("Falloff: 0.0%", card)
         self._falloff_lbl.setObjectName("monoMuted")
+        self._falloff_lbl.setToolTip("Calculated front tire understeer grip falloff percentage.")
 
         metrics_row.addWidget(self._norm_yaw_lbl)
         metrics_row.addWidget(self._exp_yaw_lbl)

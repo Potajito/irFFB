@@ -29,6 +29,23 @@ UDEV_RULE_CONTENT = (
 
 VIRTUAL_WHEEL_NAME = "irFFB Virtual Wheel"
 
+
+def clean_device_name(name: str) -> str:
+    """Deduplicate repeated manufacturer prefixes from Linux kernel evdev names.
+
+    Linux kernel hid-core often prepends the USB vendor string to product names that
+    already include the vendor, producing strings like 'Thrustmaster Thrustmaster TS-PC'
+    or 'Logitech Logitech G29'. This function strips the redundant duplicate.
+    """
+    if not name:
+        return ""
+    words = name.strip().split()
+    if len(words) >= 2 and words[0].lower() == words[1].lower():
+        words = words[1:]
+    elif len(words) >= 4 and [w.lower() for w in words[0:2]] == [w.lower() for w in words[2:4]]:
+        words = words[2:]
+    return " ".join(words)
+
 CommandRunner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 

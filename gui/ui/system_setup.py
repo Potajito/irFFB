@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from system_integration import ActionResult, SystemIntegrationManager
+from system_integration import ActionResult, SystemIntegrationManager, clean_device_name
 
 
 class IracingGuideDialog(QDialog):
@@ -686,13 +686,21 @@ class SystemSetupDialog(QDialog):
         for dev in devices:
             if dev.is_virtual:
                 continue
-            item = QListWidgetItem(f"{dev.name}  ({dev.event_node})")
+            clean_name = clean_device_name(dev.name)
+            item = QListWidgetItem(f"{clean_name}  ({dev.event_node})")
             item.setData(Qt.ItemDataRole.UserRole, dev.name)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            should_check = dev.name.lower() in hidden_lower or (
-                not configured_hidden
-                and self._active_physical_wheel
-                and dev.name.lower() == self._active_physical_wheel.lower()
+            should_check = (
+                dev.name.lower() in hidden_lower
+                or clean_name.lower() in hidden_lower
+                or (
+                    not configured_hidden
+                    and self._active_physical_wheel
+                    and (
+                        dev.name.lower() == self._active_physical_wheel.lower()
+                        or clean_name.lower() == self._active_physical_wheel.lower()
+                    )
+                )
             )
             item.setCheckState(Qt.CheckState.Checked if should_check else Qt.CheckState.Unchecked)
             self._device_list.addItem(item)

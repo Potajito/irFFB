@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ipc_client import IpcClient
-from system_integration import SystemIntegrationManager
+from system_integration import SystemIntegrationManager, clean_device_name
 from tabs.calibration_tab import CalibrationTab
 from tabs.dynamics_tab import DynamicsTab
 from tabs.predictor_tab import PredictorTab
@@ -157,6 +157,11 @@ QDoubleSpinBox#sliderSpin:focus {
     border-color: #38bdf8;
 }
 
+QSlider#tuningSlider {
+    min-height: 24px;
+    padding: 2px 0;
+}
+
 QSlider#tuningSlider::groove:horizontal {
     height: 6px;
     background: #0f1318;
@@ -172,10 +177,15 @@ QSlider#tuningSlider::sub-page:horizontal {
 QSlider#tuningSlider::handle:horizontal {
     background: #f8fafc;
     border: 2px solid #38bdf8;
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     margin: -5px 0;
-    border-radius: 8px;
+    border-radius: 9px;
+}
+
+QSlider#tuningSlider::handle:horizontal:hover {
+    background: #ffffff;
+    border-color: #7dd3fc;
 }
 
 QSlider#tuningSlider::handle:horizontal:disabled {
@@ -381,7 +391,7 @@ FORCE_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" Nm",
-        description="Maximum torque scale in Nm (lower = stronger FFB).",
+        description="Max Force (Nm): Sets force scaling headroom. Lower values produce heavier FFB; higher values produce lighter FFB with more dynamic range before clipping.",
     ),
     SliderSpec(
         key="min_force",
@@ -392,7 +402,7 @@ FORCE_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Minimum force deadzone boost (0–20).",
+        description="Min Force (%): Boosts small forces near wheel center to overcome motor/belt friction and eliminate center deadzone (recommended 1–5% for belt wheels, 0% for Direct Drive).",
     ),
     SliderSpec(
         key="damping",
@@ -403,7 +413,7 @@ FORCE_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1.0,
         decimals=1,
         suffix=" %",
-        description="Dynamic wheel angular velocity damping.",
+        description="Damping (%): Wheel angular velocity damping to stabilize hands-off steering oscillation on straights (recommended 0–5% for belt wheels, 5–15% for Direct Drive).",
     ),
     SliderSpec(
         key="bumps",
@@ -414,7 +424,7 @@ FORCE_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1.0,
         decimals=1,
         suffix=" %",
-        description="Suspension shock deflection texture multiplier.",
+        description="Bumps (%): Amplifies suspension shock deflection telemetry into tactile road surface textures, kerbs, and bumps.",
     ),
 )
 
@@ -428,7 +438,7 @@ CHASSIS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1.0,
         decimals=1,
         suffix=" %",
-        description="Seat-of-Pants oversteer yaw/lateral acceleration cue.",
+        description="Seat-of-Pants (SOP) (%): Adds counter-steering torque when rear tires break traction into an oversteer slide.",
     ),
     SliderSpec(
         key="sop_offset",
@@ -438,7 +448,7 @@ CHASSIS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         default=0.0,
         step=1.0,
         decimals=1,
-        description="Slip angle threshold before SOP engages.",
+        description="SOP Offset (%): Minimum rear tire slip angle threshold before Seat-of-Pants oversteer forces begin intervening.",
     ),
     SliderSpec(
         key="understeer",
@@ -449,7 +459,7 @@ CHASSIS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1.0,
         decimals=1,
         suffix=" %",
-        description="Front tire grip loss torque attenuation.",
+        description="Understeer (%): Lightens steering wheel resistance when front tires exceed optimal grip slip angle, giving intuitive tactile front-end grip falloff.",
     ),
     SliderSpec(
         key="understeer_offset",
@@ -459,7 +469,7 @@ CHASSIS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         default=0.0,
         step=1.0,
         decimals=1,
-        description="Slip angle threshold before understeer attenuation engages.",
+        description="Understeer Offset (%): Front tire slip angle threshold before understeer grip falloff begins.",
     ),
 )
 
@@ -517,7 +527,7 @@ class MainWindow(QMainWindow):
         def register_tab_slider(key: str, slider: TuningSlider) -> None:
             self._sliders[key] = slider
 
-        # Tab 1: Dynamics & Safety
+        # Tab 1: Dynamics & Protection
         self._dynamics_tab = DynamicsTab(register_slider=register_tab_slider, parent=self)
         self._dynamics_tab.settingChanged.connect(self._on_tab_setting_changed)
 
@@ -529,10 +539,10 @@ class MainWindow(QMainWindow):
         self._calibration_tab = CalibrationTab(ipc_client=self._ipc, parent=self)
         self._calibration_tab.settingChanged.connect(self._on_tab_setting_changed)
 
-        self._tabs.addTab(ffb_tab, "🏎️  FFB & Chassis")
-        self._tabs.addTab(self._dynamics_tab, "⚡  Dynamics & Safety")
-        self._tabs.addTab(self._predictor_tab, "⏱️  Predictor Tuning")
-        self._tabs.addTab(self._calibration_tab, "🎯  Vehicle Calibration")
+        self._tabs.addTab(ffb_tab, "FFB && Chassis")
+        self._tabs.addTab(self._dynamics_tab, "Dynamics && Protection")
+        self._tabs.addTab(self._predictor_tab, "Predictor Tuning")
+        self._tabs.addTab(self._calibration_tab, "Vehicle Calibration")
 
         root.addWidget(self._tabs, 1)
         root.addWidget(self._build_telemetry_card())
@@ -573,6 +583,7 @@ class MainWindow(QMainWindow):
 
         self._setup_btn = QPushButton("System Setup...", self)
         self._setup_btn.setObjectName("secondaryButton")
+        self._setup_btn.setToolTip("Open Linux System Setup to manage udev permissions, daemon service, and Proton wheel hiding.")
         self._setup_btn.clicked.connect(self._open_system_setup)
 
         top_row.addWidget(title)
@@ -584,15 +595,19 @@ class MainWindow(QMainWindow):
 
         self._daemon_pill = QLabel("Daemon: Disconnected", self)
         self._daemon_pill.setObjectName("pillWarn")
+        self._daemon_pill.setToolTip("Status of the irffbd background real-time C++ daemon (/tmp/irffb.sock).")
 
         self._winehub_pill = QLabel("Telemetry: Checking...", self)
         self._winehub_pill.setObjectName("pillOff")
+        self._winehub_pill.setToolTip("Status of the Wine/Proton telemetry shared memory bridge (/dev/shm/irsdk_mirror).")
 
         self._uinput_pill = QLabel("Virtual Wheel: —", self)
         self._uinput_pill.setObjectName("pillOff")
+        self._uinput_pill.setToolTip("Virtual FFB steering wheel device (/dev/uinput) exposed to Proton/Wine.")
 
         self._evdev_pill = QLabel("Physical Wheel: —", self)
         self._evdev_pill.setObjectName("pillOff")
+        self._evdev_pill.setToolTip("Physical FFB wheelbase detected via Linux evdev.")
 
         pills_row.addWidget(self._daemon_pill)
         pills_row.addWidget(self._winehub_pill)
@@ -682,6 +697,7 @@ class MainWindow(QMainWindow):
 
         self._car_label = QLabel("Default Profile (no car loaded)", card)
         self._car_label.setObjectName("carTitle")
+        self._car_label.setToolTip("Active vehicle profile in irFFB. Settings and slider parameters auto-save per car.")
 
         left.addWidget(caption)
         left.addWidget(self._car_label)
@@ -691,6 +707,7 @@ class MainWindow(QMainWindow):
 
         self._track_pill = QLabel("Waiting for iRacing", card)
         self._track_pill.setObjectName("pillOff")
+        self._track_pill.setToolTip("Current track loaded in iRacing telemetry.")
 
         layout.addLayout(left, 1)
         layout.addWidget(self._profile_hint)
@@ -761,9 +778,15 @@ class MainWindow(QMainWindow):
 
         self._use_360_cb = QCheckBox("Use 360 Hz telemetry for bumps", card)
         self._use_360_cb.setChecked(True)
+        self._use_360_cb.setToolTip(
+            "Blend high-frequency suspension shock textures from iRacing's 360 Hz telemetry into the FFB force stream."
+        )
 
         self._reduce_parked_cb = QCheckBox("Reduce force when parked", card)
         self._reduce_parked_cb.setChecked(True)
+        self._reduce_parked_cb.setToolTip(
+            "Reduce force feedback strength when the car is stationary or in the pit stall to eliminate heavy wheel weight and oscillations when parked."
+        )
 
         opts_row.addWidget(self._use_360_cb)
         opts_row.addWidget(self._reduce_parked_cb)
@@ -774,12 +797,12 @@ class MainWindow(QMainWindow):
 
         self._min_to_tray_cb = QCheckBox("Minimize to system tray", card)
         self._min_to_tray_cb.setToolTip(
-            "Keep irFFB running in the background system tray when minimized or closed."
+            "Minimize irFFB to the system tray when the window minimize button is clicked. Closing the window exits the application."
         )
 
         self._start_in_tray_cb = QCheckBox("Start minimized to tray", card)
         self._start_in_tray_cb.setToolTip(
-            "Start irFFB directly in the system tray in the background on launch."
+            "Start irFFB directly in the system tray in the background on launch without opening the main window."
         )
 
         tray_opts_row.addWidget(self._min_to_tray_cb)
@@ -896,7 +919,8 @@ class MainWindow(QMainWindow):
         evdev_path = str(status.get("evdev_path", ""))
         self._active_evdev_name = evdev_name
         if evdev_ready:
-            label = evdev_name or evdev_path or "Ready"
+            clean_name = clean_device_name(evdev_name)
+            label = clean_name or evdev_path or "Ready"
             self._evdev_pill.setToolTip(f"Physical Wheel: {label} ({evdev_path})")
             display_label = label if len(label) <= 28 else label[:25] + "..."
             self._set_pill(self._evdev_pill, f"Wheel: {display_label}", "pillOk")
@@ -1146,17 +1170,12 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._force_quit or not self.minimize_to_tray_enabled():
-            if hasattr(self, "_tray_icon"):
-                self._tray_icon.hide()
-            event.accept()
-            app = QApplication.instance()
-            if app is not None and not self._force_quit:
-                app.quit()
-        else:
-            event.ignore()
-            self.hide()
-            self._update_tray_tooltip()
+        if hasattr(self, "_tray_icon"):
+            self._tray_icon.hide()
+        event.accept()
+        app = QApplication.instance()
+        if app is not None and not self._force_quit:
+            app.quit()
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)

@@ -310,18 +310,18 @@ def test_main_window_tray_options_and_visibility(qapp: QApplication, tmp_path: P
     win._min_to_tray_cb.setChecked(True)
     assert win.minimize_to_tray_enabled() is True
 
-    # CloseEvent when minimize_to_tray is enabled -> should ignore and hide
+    # CloseEvent when minimize_to_tray is enabled -> should STILL accept (close window button closes, not minimizes to tray)
     evt2 = QCloseEvent()
     win.closeEvent(evt2)
-    assert evt2.isAccepted() is False
-    assert win.isHidden() is True
+    assert evt2.isAccepted() is True
 
-    # Toggle window visibility from tray
-    win.toggle_window_visibility()
-    assert not win.isHidden()
-
+    # Toggle window visibility from tray (currently visible -> hide)
     win.toggle_window_visibility()
     assert win.isHidden()
+
+    # Toggle again -> show
+    win.toggle_window_visibility()
+    assert not win.isHidden()
 
     # Quit application explicitly
     win.quit_application()
@@ -571,5 +571,145 @@ def test_telemetry_live_diagnostics_phase5(qapp: QApplication) -> None:
     assert "-0.13" in win._calibration_tab._deviation_lbl.text()
     assert "28.5%" in win._calibration_tab._falloff_lbl.text()
     assert win._calibration_tab._meter._delta == pytest.approx(-0.13)
+
+
+def test_tab_naming_and_tooltips(qapp: QApplication) -> None:
+    """Verify proper tab naming and comprehensive tooltips across settings."""
+    client = IpcClient(socket_path="/tmp/test_tooltips.sock", reconnect_interval_ms=60000)
+    win = MainWindow(client)
+
+    # 1. Verify tab titles (escaped && for literal &, no emojis)
+    assert win._tabs.tabText(0) == "FFB && Chassis"
+    assert win._tabs.tabText(1) == "Dynamics && Protection"
+    assert win._tabs.tabText(2) == "Predictor Tuning"
+    assert win._tabs.tabText(3) == "Vehicle Calibration"
+
+    # 2. Verify main window tooltips
+    assert win._use_360_cb.toolTip() != ""
+    assert win._reduce_parked_cb.toolTip() != ""
+    assert win._min_to_tray_cb.toolTip() != ""
+    assert win._start_in_tray_cb.toolTip() != ""
+    assert win._setup_btn.toolTip() != ""
+    assert win._daemon_pill.toolTip() != ""
+    assert win._winehub_pill.toolTip() != ""
+    assert win._uinput_pill.toolTip() != ""
+
+    # 3. Verify Dynamics & Protection tab tooltips
+    dyn = win._dynamics_tab
+    assert "Crash Safety" in dyn._crash_cb.toolTip()
+    assert "Curb Safety" in dyn._curb_cb.toolTip()
+    assert "Dynamic Damping" in dyn._damping_cb.toolTip()
+    assert dyn._soft_limiter_cb.toolTip() != ""
+    assert dyn._smoother_cb.toolTip() != ""
+    assert dyn._transient_cb.toolTip() != ""
+    assert dyn._slew_cb.toolTip() != ""
+    assert dyn._crash_badge.toolTip() != ""
+    assert dyn._curb_badge.toolTip() != ""
+    assert dyn._attenuation_lbl.toolTip() != ""
+
+    # 4. Verify Predictor tab tooltips
+    pred = win._predictor_tab
+    assert pred._pred_360_cb.toolTip() != ""
+    assert pred._pred_60_cb.toolTip() != ""
+    assert pred._lead_badge.toolTip() != ""
+    assert pred._gauge.toolTip() != ""
+
+    # 5. Verify Calibration tab tooltips
+    cal = win._calibration_tab
+    assert cal._search_edit.toolTip() != ""
+    assert cal._profile_combo.toolTip() != ""
+    assert cal._cal_status_badge.toolTip() != ""
+    assert cal._deviation_lbl.toolTip() != ""
+    assert cal._norm_yaw_lbl.toolTip() != ""
+    assert cal._exp_yaw_lbl.toolTip() != ""
+    assert cal._falloff_lbl.toolTip() != ""
+
+
+def test_clean_device_name_and_wheel_pill(qapp: QApplication) -> None:
+    """Verify deduplication of manufacturer in wheel names and pill display."""
+    from system_integration import clean_device_name
+
+    assert clean_device_name("Thrustmaster Thrustmaster TS-PC") == "Thrustmaster TS-PC"
+    assert clean_device_name("Thrustmaster Thrustmaster TS-PC Racer") == "Thrustmaster TS-PC Racer"
+    assert clean_device_name("Logitech Logitech G29 Driving Force") == "Logitech G29 Driving Force"
+    assert clean_device_name("Fanatec Fanatec CSL DD") == "Fanatec CSL DD"
+    assert clean_device_name("MOZA MOZA R9 Base") == "MOZA R9 Base"
+    assert clean_device_name("Simucube 2 Pro") == "Simucube 2 Pro"
+    assert clean_device_name("Leo Bodnar Leo Bodnar SimSteering") == "Leo Bodnar SimSteering"
+    assert clean_device_name("") == ""
+
+    client = IpcClient(socket_path="/tmp/test_wheel_pill.sock", reconnect_interval_ms=60000)
+    win = MainWindow(client)
+
+    # Deliver status with repeated manufacturer
+    win._on_status_received({
+        "evdev_ready": True,
+        "evdev_name": "Thrustmaster Thrustmaster TS-PC",
+        "evdev_path": "/dev/input/event4",
+    })
+
+    assert win._evdev_pill.text() == "Wheel: Thrustmaster TS-PC"
+    assert "Physical Wheel: Thrustmaster TS-PC (/dev/input/event4)" in win._evdev_pill.toolTip()
+
+
+def test_slider_no_scroll_wheel_and_geometry(qapp: QApplication) -> None:
+    """Verify that mouse scroll wheel events on sliders and spinboxes are ignored, and vertical geometry."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QWheelEvent
+    from ui.sliders import SliderSpec, TuningSlider
+
+    spec = SliderSpec(
+        key="test_param",
+        label="Test Param",
+        minimum=0.0,
+        maximum=100.0,
+        default=50.0,
+        step=1.0,
+        decimals=1,
+        description="Test description parameter tooltip.",
+    )
+    slider = TuningSlider(spec)
+
+    # Check vertical space / minimum height
+    assert slider._slider.minimumHeight() >= 24
+
+    # Check tooltip propagation to slider and spinbox
+    assert slider.toolTip() == spec.description
+    assert slider._label.toolTip() == spec.description
+    assert slider._slider.toolTip() == spec.description
+    assert slider._spin.toolTip() == spec.description
+
+    # Simulate wheel event on the slider
+    from PySide6.QtCore import QPoint
+    initial_val = slider.value()
+    wheel_event = QWheelEvent(
+        QPointF(10, 10),
+        QPointF(10, 10),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    slider._slider.wheelEvent(wheel_event)
+    assert wheel_event.isAccepted() is False
+    assert slider.value() == initial_val
+
+    # Simulate wheel event on spinbox
+    wheel_event_spin = QWheelEvent(
+        QPointF(10, 10),
+        QPointF(10, 10),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    slider._spin.wheelEvent(wheel_event_spin)
+    assert wheel_event_spin.isAccepted() is False
+    assert slider.value() == initial_val
+
 
 

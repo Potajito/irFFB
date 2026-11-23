@@ -29,7 +29,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Torque fraction where continuous sine-eased compression begins.",
+        description="Soft Knee Threshold (% of max force): Torque level where continuous sine-eased compression begins easing forces instead of hard-clipping.",
     ),
     SliderSpec(
         key="soft_limiter_knee",
@@ -40,7 +40,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Smooth transition knee band width (eliminates harsh flat-topping).",
+        description="Soft Knee Width (% of max force): Transition band width that smoothly eases into compression to eliminate harsh flat-topped clipping.",
     ),
     SliderSpec(
         key="soft_limiter_ratio",
@@ -51,7 +51,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=0.5,
         decimals=1,
         suffix=":1",
-        description="Compression slope ratio above the knee threshold.",
+        description="Compression Ratio: Slope above the knee threshold (e.g. 4.0:1 means a 4 Nm input rise yields 1 Nm output increase).",
     ),
     # Crash & Curb Protection
     SliderSpec(
@@ -63,7 +63,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=0.5,
         decimals=1,
         suffix=" G",
-        description="Longitudinal impact acceleration threshold to trigger crash attenuation.",
+        description="Crash Long G Trigger: Longitudinal deceleration threshold (in Gs). Frontal/rear collisions exceeding this trigger crash safety torque attenuation.",
     ),
     SliderSpec(
         key="crash_lat_g",
@@ -74,7 +74,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=0.5,
         decimals=1,
         suffix=" G",
-        description="Lateral impact acceleration threshold to trigger crash attenuation.",
+        description="Crash Lat G Trigger: Lateral impact acceleration threshold (in Gs). Sideways barrier impacts exceeding this trigger crash safety torque attenuation.",
     ),
     SliderSpec(
         key="crash_reduction",
@@ -85,7 +85,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Percentage of force cut during wall collisions to protect driver hands.",
+        description="Crash Attenuation (%): Percentage of FFB torque attenuated during a crash (e.g. 80% cuts force to 20% to protect driver wrists and motor).",
     ),
     SliderSpec(
         key="curb_shock_vel",
@@ -96,7 +96,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=0.1,
         decimals=2,
         suffix=" m/s",
-        description="Suspension shock velocity trigger threshold for curb strike safety.",
+        description="Curb Velocity Trigger: Suspension shock velocity threshold (m/s). Rapid vertical wheel impacts above this trigger curb safety attenuation.",
     ),
     SliderSpec(
         key="curb_reduction",
@@ -107,7 +107,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Percentage of force cut during violent curb strikes.",
+        description="Curb Attenuation (%): Percentage of FFB torque cut during violent curb strikes to soften harsh jolts.",
     ),
     # Adaptive Smoothing & Dynamic Damping
     SliderSpec(
@@ -119,7 +119,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Casiez 1€ filter: adapts cutoff up to 180 Hz on rapid motion to kill noise without lag.",
+        description="1€ Adaptive Smoothing (%): Casiez filter that dynamically removes noise and grain during slow motion while opening to 180 Hz on quick inputs for zero lag.",
     ),
     SliderSpec(
         key="dynamic_damping_strength",
@@ -130,7 +130,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Dynamic situational damping: tames hands-off snap-back without resisting steering effort.",
+        description="Dynamic Damping (%): Situational 4-quadrant damping that suppresses hands-off oscillation and oversteer whip-back without adding resistance against driver input.",
     ),
     SliderSpec(
         key="dynamic_damping_max_torque",
@@ -141,7 +141,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=1,
         decimals=0,
         suffix=" %",
-        description="Maximum torque fraction allocated to situational dynamic damping.",
+        description="Max Damping Torque (% of max force): Maximum torque fraction dedicated to situational dynamic damping resistance.",
     ),
     # Transient Enhancement & Slew Limiting
     SliderSpec(
@@ -153,7 +153,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=0.1,
         decimals=2,
         suffix="x",
-        description="Boosts high-frequency edge attack detail while damping ringing decay.",
+        description="Transient Detail Gain (x): Multiplier that boosts initial high-frequency road textures and tire bite cues while damping resonance.",
     ),
     SliderSpec(
         key="slew_limiter_limit",
@@ -164,7 +164,7 @@ DYNAMICS_SLIDER_SPECS: tuple[SliderSpec, ...] = (
         step=10,
         decimals=0,
         suffix=" Nm/s",
-        description="Caps torque rate of change to prevent harsh jolts on high-torque wheelbases.",
+        description="Slew Rate Limit (Nm/s): Maximum allowable torque rate of change to prevent violent sudden spikes from shocking direct-drive motors and driver wrists.",
     ),
 )
 
@@ -222,6 +222,9 @@ class DynamicsTab(QWidget):
 
         self._soft_limiter_cb = QCheckBox("Enable Soft Limiter", card)
         self._soft_limiter_cb.setChecked(True)
+        self._soft_limiter_cb.setToolTip(
+            "Enable continuous sine-eased soft-knee compression near maximum torque to prevent harsh clipping and preserve tire feel during heavy cornering."
+        )
         self._soft_limiter_cb.toggled.connect(lambda c: self._on_checkbox_toggled("soft_limiter_enabled", c))
         self._checkboxes["soft_limiter_enabled"] = self._soft_limiter_cb
 
@@ -260,11 +263,17 @@ class DynamicsTab(QWidget):
 
         self._crash_cb = QCheckBox("Crash Safety", card)
         self._crash_cb.setChecked(True)
+        self._crash_cb.setToolTip(
+            "Crash Safety: Automatically cuts FFB torque when a high-G impact is detected (e.g. wall collision), protecting your hands, wrists, and wheelbase from violent shocks."
+        )
         self._crash_cb.toggled.connect(lambda c: self._on_checkbox_toggled("crash_protection_enabled", c))
         self._checkboxes["crash_protection_enabled"] = self._crash_cb
 
         self._curb_cb = QCheckBox("Curb Safety", card)
         self._curb_cb.setChecked(True)
+        self._curb_cb.setToolTip(
+            "Curb Safety: Attenuates sharp torque spikes caused by high-speed suspension strikes when running over aggressive kerbs or sausage curbs."
+        )
         self._curb_cb.toggled.connect(lambda c: self._on_checkbox_toggled("curb_protection_enabled", c))
         self._checkboxes["curb_protection_enabled"] = self._curb_cb
 
@@ -283,12 +292,15 @@ class DynamicsTab(QWidget):
 
         self._crash_badge = QLabel("Crash: Safe", card)
         self._crash_badge.setObjectName("pillOk")
+        self._crash_badge.setToolTip("Current status of crash impact protection attenuation.")
 
         self._curb_badge = QLabel("Curb: Safe", card)
         self._curb_badge.setObjectName("pillOk")
+        self._curb_badge.setToolTip("Current status of curb strike protection attenuation.")
 
         self._attenuation_lbl = QLabel("Scale: 100%", card)
         self._attenuation_lbl.setObjectName("monoMuted")
+        self._attenuation_lbl.setToolTip("Total force scaling multiplier applied by active protection modules (100% = full normal torque).")
 
         status_row.addWidget(status_lbl)
         status_row.addWidget(self._crash_badge)
@@ -320,11 +332,17 @@ class DynamicsTab(QWidget):
 
         self._smoother_cb = QCheckBox("1€ Smoother", card)
         self._smoother_cb.setChecked(False)
+        self._smoother_cb.setToolTip(
+            "1€ Adaptive Smoother: Dynamically filters high-frequency noise and notchiness during slow steering while preserving zero lag during fast inputs."
+        )
         self._smoother_cb.toggled.connect(lambda c: self._on_checkbox_toggled("adaptive_smoother_enabled", c))
         self._checkboxes["adaptive_smoother_enabled"] = self._smoother_cb
 
         self._damping_cb = QCheckBox("Dynamic Damping", card)
         self._damping_cb.setChecked(False)
+        self._damping_cb.setToolTip(
+            "Dynamic Damping: Situational 4-quadrant damping that calms high-speed hands-off oscillations and violent snap-back without resisting driver steering input."
+        )
         self._damping_cb.toggled.connect(lambda c: self._on_checkbox_toggled("dynamic_damping_enabled", c))
         self._checkboxes["dynamic_damping_enabled"] = self._damping_cb
 
@@ -355,11 +373,17 @@ class DynamicsTab(QWidget):
 
         self._transient_cb = QCheckBox("Transient Enhancer", card)
         self._transient_cb.setChecked(False)
+        self._transient_cb.setToolTip(
+            "Transient Enhancer: Sharpens initial high-frequency road textures and tire bite cues while damping resonant ringing."
+        )
         self._transient_cb.toggled.connect(lambda c: self._on_checkbox_toggled("transient_enhancer_enabled", c))
         self._checkboxes["transient_enhancer_enabled"] = self._transient_cb
 
         self._slew_cb = QCheckBox("Slew Limiter", card)
         self._slew_cb.setChecked(False)
+        self._slew_cb.setToolTip(
+            "Slew Limiter: Limits maximum rate of torque change (Nm/s) to prevent violent sudden torque jumps from shocking direct-drive motors and driver wrists."
+        )
         self._slew_cb.toggled.connect(lambda c: self._on_checkbox_toggled("slew_limiter_enabled", c))
         self._checkboxes["slew_limiter_enabled"] = self._slew_cb
 
