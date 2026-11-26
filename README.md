@@ -1,6 +1,6 @@
 # irFFB (Native Linux Port)
 
-Native Linux port of **irFFB** for iRacing running under **Proton / Wine**.
+Native Linux port of **irFFB** for iRacing running under **Proton / Wine**. This fork is based on the original [irFFB](https://github.com/Fuzzwah/irFFB) and also uses algorithms from [Marvin’s AIRA Refactored](https://github.com/mherbold/MarvinsAIRARefactored).
 
 - **Direct Filter Mode (720 Hz / 360 Hz):** Intercepts iRacing's 60 Hz DirectInput FFB via a virtual `/dev/uinput` steering wheel (`irFFB Virtual Wheel`), upsamples it with a 12-tap (720 Hz) or 6-tap (360 Hz) FIR filter, and outputs directly to your physical wheel over Linux kernel `evdev`. Works 100% natively without Winecarte or telemetry; optionally injects Seat-of-Pants (SOP), understeer, and suspension bump (`use360`) cues when [Winecarte](https://github.com/) (`/dev/shm/irsdk_mirror`) is active.
 - **Predictive Mode (720 Hz / 360 Hz - Marvin Mode):** Bypasses DirectInput completely; ingests authentic 360 Hz steering physics torque from telemetry and predicts 11.5–16.7 ms forward using an NLMS adaptive filter to eliminate telemetry lag.
