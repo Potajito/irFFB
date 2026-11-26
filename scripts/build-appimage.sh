@@ -61,6 +61,13 @@ PYI_DIR="${BUILD_ROOT}/pyinstaller"
 APPDIR="${BUILD_ROOT}/AppDir"
 DIST_DIR="${ROOT_DIR}/dist"
 OUTPUT_APPIMAGE="${DIST_DIR}/irFFB-x86_64.AppImage"
+# Release builds on forks should point back to the repository publishing them.
+RELEASE_REPOSITORY="${GITHUB_REPOSITORY:-Potajito/irFFB}"
+if [[ ! "${RELEASE_REPOSITORY}" =~ ^[^/]+/[^/]+$ ]]; then
+    echo "Error: GITHUB_REPOSITORY must have the form owner/repository." >&2
+    exit 1
+fi
+UPDATE_INFORMATION="gh-releases-zsync|${RELEASE_REPOSITORY%/*}|${RELEASE_REPOSITORY#*/}|latest|irFFB-*-x86_64.AppImage.zsync"
 
 if [[ "$CLEAN_BUILD" -eq 1 ]]; then
     echo "[appimage] Cleaning ${BUILD_ROOT}..."
@@ -190,7 +197,7 @@ else
 fi
 
 rm -f "${OUTPUT_APPIMAGE}"
-ARCH=x86_64 "${APPIMAGETOOL_CMD[@]}" "${APPDIR}" "${OUTPUT_APPIMAGE}"
+ARCH=x86_64 "${APPIMAGETOOL_CMD[@]}" -u "${UPDATE_INFORMATION}" "${APPDIR}" "${OUTPUT_APPIMAGE}"
 chmod +x "${OUTPUT_APPIMAGE}"
 
 echo "[appimage] Done! Built: ${OUTPUT_APPIMAGE}"

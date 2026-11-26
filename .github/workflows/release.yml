@@ -41,7 +41,8 @@ jobs:
             libxkbcommon-x11-0 \
             libxkbcommon0 \
             libfuse2 \
-            curl
+            curl \
+            zsync
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -85,6 +86,9 @@ jobs:
           ls -lh dist/irFFB-x86_64.AppImage
           test -s dist/irFFB-x86_64.AppImage
           chmod +x dist/irFFB-x86_64.AppImage
+          expected="gh-releases-zsync|${GITHUB_REPOSITORY%/*}|${GITHUB_REPOSITORY#*/}|latest|irFFB-*-x86_64.AppImage.zsync"
+          actual="$(objcopy --dump-section .upd_info=/dev/stdout dist/irFFB-x86_64.AppImage /dev/null | tr -d '\000')"
+          test "$actual" = "$expected"
           ./dist/irFFB-x86_64.AppImage --appimage-extract-and-run --help
           ./dist/irFFB-x86_64.AppImage --appimage-extract-and-run --daemon --help
 
@@ -96,6 +100,7 @@ jobs:
           cd dist
           asset="irFFB-${RELEASE_VERSION}-x86_64.AppImage"
           mv irFFB-x86_64.AppImage "$asset"
+          zsyncmake -u "$asset" -o "$asset.zsync" "$asset"
           sha256sum "$asset" > "$asset.sha256"
 
       - name: Publish GitHub Release
@@ -110,6 +115,7 @@ jobs:
             echo "Release ${RELEASE_TAG} already exists. Uploading assets..."
             gh release upload "${RELEASE_TAG}" \
               "${RELEASE_ASSET}" \
+              "${RELEASE_ASSET}.zsync" \
               "${RELEASE_ASSET}.sha256" \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
@@ -117,6 +123,7 @@ jobs:
             echo "Creating release ${RELEASE_TAG}..."
             gh release create "${RELEASE_TAG}" \
               "${RELEASE_ASSET}" \
+              "${RELEASE_ASSET}.zsync" \
               "${RELEASE_ASSET}.sha256" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
