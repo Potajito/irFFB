@@ -95,12 +95,12 @@ def test_find_highest_version() -> None:
 def test_determine_release_default_bump() -> None:
     decision = determine_release(
         commit_message="feat: regular feature merge",
-        tags=["v2.0", "2.0"],
+        tags=["v0.1", "v2.0.0-build.2"],
         head_tags=[],
     )
     assert not decision.skip
-    assert decision.version == "2.1"
-    assert decision.tag == "v2.1"
+    assert decision.version == "0.2"
+    assert decision.tag == "v0.2"
 
 
 def test_determine_release_from_build_tags() -> None:
@@ -110,8 +110,8 @@ def test_determine_release_from_build_tags() -> None:
         head_tags=[],
     )
     assert not decision.skip
-    assert decision.version == "2.1"
-    assert decision.tag == "v2.1"
+    assert decision.version == "0.1"
+    assert decision.tag == "v0.1"
 
 
 def test_determine_release_no_existing_tags() -> None:
@@ -121,8 +121,8 @@ def test_determine_release_no_existing_tags() -> None:
         head_tags=[],
     )
     assert not decision.skip
-    assert decision.version == "2.0"
-    assert decision.tag == "v2.0"
+    assert decision.version == "0.1"
+    assert decision.tag == "v0.1"
 
 
 def test_determine_release_commit_directive_version() -> None:
@@ -148,19 +148,19 @@ def test_determine_release_commit_directive_version() -> None:
 def test_determine_release_commit_directive_bumps() -> None:
     decision_major = determine_release(
         commit_message="feat: next-gen [bump: major]",
-        tags=["v2.1"],
+        tags=["v0.1"],
         head_tags=[],
     )
-    assert decision_major.version == "3.0"
-    assert decision_major.tag == "v3.0"
+    assert decision_major.version == "1.0"
+    assert decision_major.tag == "v1.0"
 
     decision_patch = determine_release(
         commit_message="fix: hotfix [bump: patch]",
-        tags=["v2.1"],
+        tags=["v0.1"],
         head_tags=[],
     )
-    assert decision_patch.version == "2.1.1"
-    assert decision_patch.tag == "v2.1.1"
+    assert decision_patch.version == "0.1.1"
+    assert decision_patch.tag == "v0.1.1"
 
 
 def test_determine_release_skip_directives() -> None:

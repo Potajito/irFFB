@@ -58,10 +58,11 @@ This document provides context, architectural principles, and execution guidelin
 
 ## 4. AppImage Release Automation and Versioning
 - A push or merge to `main` builds the x86_64 AppImage and publishes a GitHub release for that commit.
-- The release version follows [.antigravity/rules/versioning.md](.antigravity/rules/versioning.md): baseline is `2.0` (`v2.0`), and every merge/release to `main` automatically bumps the version by `0.1` (e.g. `2.0` -> `2.1` -> `2.2`) unless told otherwise.
+- The release version follows [.antigravity/rules/versioning.md](.antigravity/rules/versioning.md): baseline is `0.1` (`v0.1`), and every merge/release to `main` automatically bumps the minor version (e.g. `0.1` -> `0.2` -> `0.3`) unless told otherwise.
 - Overrides include commit message directives (`[version: X.Y]`, `[bump: major]`, `[bump: patch]`, `[skip release]`), pre-existing git tags on HEAD, or manual `workflow_dispatch` inputs.
 - The workflow uses the repository's `GITHUB_TOKEN` with `contents: write`. Tag format is `v<MAJOR>.<MINOR>` and release title is `irFFB Linux v<MAJOR>.<MINOR>`.
 - Version determination logic is implemented in `gui/versioning.py` and wrapped by `tools/determine_release_version.py`.
+- Before every release, update `RELEASE_NOTES.md` with brief user-facing notes summarizing the fixes and additions; the GitHub release publishes this file as its notes.
 
 ---
 

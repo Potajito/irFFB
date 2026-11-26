@@ -25,7 +25,7 @@ DIRECTIVE_SKIP_REGEX = re.compile(
     r"\[(?:skip[\s_-]release|no[\s_-]release)\]", re.IGNORECASE
 )
 
-DEFAULT_BASE_VERSION = "2.0"
+DEFAULT_BASE_VERSION = "0.1"
 
 
 @dataclass(frozen=True)
@@ -188,14 +188,16 @@ def determine_release(
     bump_type = bump_match.group(1).lower() if bump_match else "minor"
 
     # 6. Find current highest version from tags
-    highest = find_highest_version(tags)
+    highest = find_highest_version(
+        [tag for tag in tags if (v := Version.parse(tag)) is not None and v.major == 0]
+    )
     if highest is None:
-        base = Version(major=2, minor=0)
+        base = Version(major=0, minor=1)
         return ReleaseDecision(
             version=base.string,
             tag=base.tag,
             skip=False,
-            reason="No existing release tags found; starting at base 2.0",
+            reason="No existing release tags found; starting at base 0.1",
         )
 
     # 7. Apply bump
