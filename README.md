@@ -162,3 +162,7 @@ To inspect what `irffb-proton` resolves without launching a game:
 ```
 
 To revert: remove `irffb-proton %command%` from Steam Launch Options and delete `~/.local/bin/irffb-proton` and `~/.config/irffb/hidden_devices`.
+
+## Acknowledgement
+
+This tool was created with the help of AI.
