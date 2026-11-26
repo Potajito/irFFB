@@ -169,6 +169,9 @@ install(FILES data/car_calibrations.bin
 enable_testing()
 
 add_test(NAME dsp_unit COMMAND test_dsp)
+set_tests_properties(dsp_unit PROPERTIES
+    ENVIRONMENT "IRFFB_CALIBRATIONS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/data/car_calibrations.bin"
+)
 add_test(NAME compression_unit COMMAND test_compression)
 add_test(NAME one_euro_unit COMMAND test_one_euro)
 add_test(NAME nlms_predictor_unit COMMAND test_nlms_predictor)
