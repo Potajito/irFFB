@@ -36,19 +36,22 @@ Sim racers often ask: *How does Direct Filter 720 Hz feel so responsive even wit
 
 ## Quick Start (AppImage)
 
-Download or build `dist/irFFB-x86_64.AppImage`:
+Download or build `dist/irFFB-<VERSION>-x86_64.AppImage`. For example, for version 0.2:
 
 ```bash
-chmod +x dist/irFFB-x86_64.AppImage
+chmod +x dist/irFFB-0.2-x86_64.AppImage
 
 # Launch the PySide6 desktop GUI (default)
-./dist/irFFB-x86_64.AppImage
+./dist/irFFB-0.2-x86_64.AppImage
 
 # Launch minimized directly into the Linux system tray
-./dist/irFFB-x86_64.AppImage -m  # or --tray
+./dist/irFFB-0.2-x86_64.AppImage -m  # or --tray
 
 # Or run the 720 Hz daemon directly
-./dist/irFFB-x86_64.AppImage --daemon
+./dist/irFFB-0.2-x86_64.AppImage --daemon
+
+# Print the version (the same one shown under the app name in the main window)
+./dist/irFFB-0.2-x86_64.AppImage --version
 ```
 
 Inside the GUI, click **System Setup...** in the top bar to configure everything with one click (every action has a matching **Remove / Uninstall** button to revert):
@@ -78,7 +81,7 @@ cmake --build build -j"$(nproc)"
 # Run all C++ and GUI tests
 ctest --test-dir build --output-on-failure
 
-# Build portable AppImage (dist/irFFB-x86_64.AppImage)
+# Build portable AppImage (dist/irFFB-<VERSION>-x86_64.AppImage)
 ./scripts/build-appimage.sh
 ```
 

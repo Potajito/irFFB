@@ -19,13 +19,14 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 irFFB AppImage
 
 Usage:
-  irFFB-x86_64.AppImage [GUI_OPTIONS...]          Launch the PySide6 desktop GUI (default)
-  irFFB-x86_64.AppImage --daemon [DAEMON_ARGS...] Launch the 720 Hz C++20 daemon (irffbd)
+  irFFB-<VERSION>-x86_64.AppImage [GUI_OPTIONS...]          Launch the PySide6 desktop GUI (default)
+  irFFB-<VERSION>-x86_64.AppImage --daemon [DAEMON_ARGS...] Launch the 720 Hz C++20 daemon (irffbd)
 
 GUI options:
   -s, --socket PATH   UNIX domain socket path for irffbd
   -m, --tray          Start minimized directly to system tray
   --no-tray           Force main window to open on launch
+  --version           Print the version shown in the main window and exit
 
 Daemon options:
   Run with --daemon --help to see all irffbd options.

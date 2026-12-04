@@ -20,7 +20,8 @@ for arg in "$@"; do
             cat <<'EOF'
 Usage: scripts/build-appimage.sh [OPTIONS]
 
-Build dist/irFFB-x86_64.AppImage containing both irffbd and the PySide6 GUI.
+Build dist/irFFB-<VERSION>-x86_64.AppImage containing both irffbd and the PySide6 GUI.
+The version is read from the repository's VERSION file.
 
 Options:
   --clean          Remove build/appimage before building
@@ -60,7 +61,16 @@ VENV_DIR="${BUILD_ROOT}/.venv"
 PYI_DIR="${BUILD_ROOT}/pyinstaller"
 APPDIR="${BUILD_ROOT}/AppDir"
 DIST_DIR="${ROOT_DIR}/dist"
-OUTPUT_APPIMAGE="${DIST_DIR}/irFFB-x86_64.AppImage"
+if [[ ! -f "${ROOT_DIR}/VERSION" ]]; then
+    echo "Error: ${ROOT_DIR}/VERSION is required." >&2
+    exit 1
+fi
+BUILD_VERSION="$(< "${ROOT_DIR}/VERSION")"
+if [[ ! "${BUILD_VERSION}" =~ ^[0-9]+(\.[0-9]+)+(-[a-zA-Z0-9_.]+)?$ ]]; then
+    echo "Error: Invalid version in ${ROOT_DIR}/VERSION: ${BUILD_VERSION}" >&2
+    exit 1
+fi
+OUTPUT_APPIMAGE="${DIST_DIR}/irFFB-${BUILD_VERSION}-x86_64.AppImage"
 # Release builds on forks should point back to the repository publishing them.
 RELEASE_REPOSITORY="${GITHUB_REPOSITORY:-Potajito/irFFB}"
 if [[ ! "${RELEASE_REPOSITORY}" =~ ^[^/]+/[^/]+$ ]]; then
@@ -145,10 +155,8 @@ cp "${ROOT_DIR}/scripts/irffb-proton" "${APPDIR}/usr/bin/irffb-proton"
 chmod +x "${APPDIR}/usr/bin/irffb-proton"
 mkdir -p "${APPDIR}/usr/share/irffb"
 cp "${ROOT_DIR}/udev/99-irffb-uinput.rules" "${APPDIR}/usr/share/irffb/99-irffb-uinput.rules"
-if [[ -f "${ROOT_DIR}/VERSION" ]]; then
-    cp "${ROOT_DIR}/VERSION" "${APPDIR}/usr/share/irffb/VERSION"
-    cp "${ROOT_DIR}/VERSION" "${APPDIR}/VERSION"
-fi
+cp "${ROOT_DIR}/VERSION" "${APPDIR}/usr/share/irffb/VERSION"
+cp "${ROOT_DIR}/VERSION" "${APPDIR}/VERSION"
 if [[ -f "${ROOT_DIR}/data/car_calibrations.bin" ]]; then
     cp "${ROOT_DIR}/data/car_calibrations.bin" "${APPDIR}/usr/share/irffb/car_calibrations.bin"
 fi
@@ -160,6 +168,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec "${HERE}/../lib/irffb-gui/irffb-gui" "$@"
 EOF
 chmod +x "${APPDIR}/usr/bin/irffb-gui"
+
+# The version label in the main window reads the VERSION files copied above at
+# runtime. A mismatch means the bundled lookup is broken and the GUI would show
+# the fallback instead. Run without $APPDIR, as when an extracted AppImage
+# launches AppRun directly.
+echo "[appimage] Verifying bundled GUI reports version ${BUILD_VERSION}..."
+if ! reported_version="$(QT_QPA_PLATFORM=offscreen env -u APPDIR "${APPDIR}/usr/bin/irffb-gui" --version)"; then
+    echo "Error: could not run ${APPDIR}/usr/bin/irffb-gui --version." >&2
+    exit 1
+fi
+if [[ "${reported_version}" != "irFFB Linux v${BUILD_VERSION}" ]]; then
+    echo "Error: bundled GUI reports '${reported_version}' but VERSION is '${BUILD_VERSION}'." >&2
+    exit 1
+fi
 
 cp "${ROOT_DIR}/packaging/appimage/AppRun" "${APPDIR}/AppRun"
 chmod +x "${APPDIR}/AppRun"

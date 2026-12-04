@@ -83,23 +83,27 @@ jobs:
 
       - name: Verify AppImage binary
         run: |
-          ls -lh dist/irFFB-x86_64.AppImage
-          test -s dist/irFFB-x86_64.AppImage
-          chmod +x dist/irFFB-x86_64.AppImage
+          asset="dist/irFFB-$(cat VERSION)-x86_64.AppImage"
+          ls -lh "$asset"
+          test -s "$asset"
+          chmod +x "$asset"
           expected="gh-releases-zsync|${GITHUB_REPOSITORY%/*}|${GITHUB_REPOSITORY#*/}|latest|irFFB-*-x86_64.AppImage.zsync"
-          actual="$(objcopy --dump-section .upd_info=/dev/stdout dist/irFFB-x86_64.AppImage /dev/null | tr -d '\000')"
+          actual="$(objcopy --dump-section .upd_info=/dev/stdout "$asset" /dev/null | tr -d '\000')"
           test "$actual" = "$expected"
-          ./dist/irFFB-x86_64.AppImage --appimage-extract-and-run --help
-          ./dist/irFFB-x86_64.AppImage --appimage-extract-and-run --daemon --help
+          "$asset" --appimage-extract-and-run --help
+          "$asset" --appimage-extract-and-run --daemon --help
+          expected_version="irFFB Linux v$(cat VERSION)"
+          actual_version="$("$asset" --appimage-extract-and-run --version)"
+          echo "AppImage reports: ${actual_version}"
+          test "$actual_version" = "$expected_version"
 
-      - name: Name release asset and generate checksum
+      - name: Generate release update file and checksum
         if: steps.versioning.outputs.skip != 'true'
         env:
           RELEASE_VERSION: ${{ steps.versioning.outputs.version }}
         run: |
           cd dist
           asset="irFFB-${RELEASE_VERSION}-x86_64.AppImage"
-          mv irFFB-x86_64.AppImage "$asset"
           zsyncmake -u "$asset" -o "$asset.zsync" "$asset"
           sha256sum "$asset" > "$asset.sha256"
 

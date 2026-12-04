@@ -219,27 +219,35 @@ def determine_release(
     )
 
 
+def _version_file_candidates() -> list[Path]:
+    """VERSION file locations for the way irFFB is running, most specific first."""
+    if getattr(sys, "frozen", False):
+        # PyInstaller bundle at <prefix>/lib/irffb-gui/irffb-gui, as assembled by
+        # scripts/build-appimage.sh. Resolve from the executable rather than
+        # $APPDIR: extracted AppImages run AppRun without the AppImage runtime,
+        # and a stale $APPDIR may belong to another AppImage.
+        prefix = Path(sys.executable).resolve().parent.parent.parent
+        return [
+            prefix / "share" / "irffb" / "VERSION",
+            prefix.parent / "VERSION",  # AppImage root, next to AppRun
+        ]
+    # Source checkout: gui/versioning.py -> <repo>/VERSION
+    return [Path(__file__).resolve().parent.parent / "VERSION"]
+
+
 def get_app_version() -> str:
     """Return runtime application version string (e.g. '2.0', '2.1')."""
     env_ver = os.environ.get("IRFFB_VERSION")
     if env_ver:
         return env_ver.strip().lstrip("v")
 
-    candidates = [
-        Path(__file__).resolve().parent.parent / "VERSION",
-        Path(__file__).resolve().parent / "VERSION",
-        Path(sys.executable).parent.parent / "share" / "irffb" / "VERSION",
-        Path(sys.executable).parent / "VERSION",
-        Path("/usr/share/irffb/VERSION"),
-    ]
-    for path in candidates:
-        if path.is_file():
-            try:
-                content = path.read_text(encoding="utf-8").strip().lstrip("v")
-                if content:
-                    return content
-            except Exception:
-                pass
+    for path in _version_file_candidates():
+        try:
+            content = path.read_text(encoding="utf-8").strip().lstrip("v")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if content:
+            return content
 
     return DEFAULT_BASE_VERSION
 

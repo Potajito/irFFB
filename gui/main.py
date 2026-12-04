@@ -16,10 +16,17 @@ from PySide6.QtWidgets import QApplication
 
 from ipc_client import DEFAULT_SOCKET_PATH, IpcClient
 from ui.main_window import MainWindow, load_app_icon
+from versioning import APP_VERSION_TAG
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="irFFB Native Linux Desktop GUI")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"irFFB Linux {APP_VERSION_TAG}",
+        help="Print the version shown in the main window and exit",
+    )
     parser.add_argument(
         "-s",
         "--socket",

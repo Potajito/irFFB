@@ -209,3 +209,55 @@ def test_get_app_version_from_file(tmp_path: Path) -> None:
         os.environ.pop("IRFFB_VERSION", None)
         v = get_app_version()
         assert v != ""
+
+
+def run_as_bundled_gui(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Make get_app_version() run as the GUI frozen into an AppDir laid out by scripts/build-appimage.sh."""
+    bundle = root / "usr" / "lib" / "irffb-gui"
+    (bundle / "_internal").mkdir(parents=True)
+    share = root / "usr" / "share" / "irffb"
+    share.mkdir(parents=True)
+    for version_file in (root / "VERSION", share / "VERSION"):
+        version_file.write_text("9.8\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(bundle / "irffb-gui"))
+
+
+def test_get_app_version_in_appimage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The bundled GUI must report the VERSION shipped next to it, not the fallback."""
+    appdir = tmp_path / "squashfs-root"
+    run_as_bundled_gui(monkeypatch, appdir)
+
+    with patch.dict(os.environ, {"APPDIR": str(appdir)}, clear=True):
+        assert get_app_version() == "9.8"
+
+
+def test_get_app_version_in_extracted_appimage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Extracted AppImages (e.g. Gear Lever) launch AppRun without the AppImage runtime."""
+    appdir = tmp_path / "squashfs-root"
+    run_as_bundled_gui(monkeypatch, appdir)
+
+    with patch.dict(os.environ, {}, clear=True):
+        assert get_app_version() == "9.8"
+
+
+def test_get_app_version_ignores_foreign_appdir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """$APPDIR can be inherited from another AppImage, such as an editor launched as one."""
+    appdir = tmp_path / "squashfs-root"
+    run_as_bundled_gui(monkeypatch, appdir)
+    foreign = tmp_path / ".mount_other"
+    foreign.mkdir()
+    (foreign / "VERSION").write_text("0.1\n", encoding="utf-8")
+
+    with patch.dict(os.environ, {"APPDIR": str(foreign)}, clear=True):
+        assert get_app_version() == "9.8"
+
+
+def test_get_app_version_from_source_checkout(tmp_path: Path) -> None:
+    foreign = tmp_path / ".mount_other"
+    foreign.mkdir()
+    (foreign / "VERSION").write_text("0.1\n", encoding="utf-8")
+    expected = (GUI_DIR.parent / "VERSION").read_text(encoding="utf-8").strip()
+
+    with patch.dict(os.environ, {"APPDIR": str(foreign)}, clear=True):
+        assert get_app_version() == expected

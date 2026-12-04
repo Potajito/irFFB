@@ -726,5 +726,13 @@ def test_main_window_version_display(qapp: QApplication) -> None:
     assert win._version_lbl.toolTip() == f"irFFB Linux Version {APP_VERSION}"
 
 
+def test_gui_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    """--version prints the version shown in the main window, without starting the GUI."""
+    from main import parse_args
+    from versioning import APP_VERSION
 
+    with pytest.raises(SystemExit) as excinfo:
+        parse_args(["--version"])
 
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out.strip() == f"irFFB Linux v{APP_VERSION}"
